@@ -98,6 +98,7 @@ Use for new features: `spec-analyst` → `spec-architect` → `spec-planner` →
 
 ```
 CLAUDE.md
+docs/PRD.md                product requirements (CLAUDE.md wins on constants)
 .claude/agents/            pipeline-worker.md, qa-tester.md
 supabase/migrations/       001_initial_schema_and_rpcs.sql
 n8n/workflows/             pipeline_1_ingest_gate.json, pipeline_2_topic_scorer.json, n8n_git_deployer.json
