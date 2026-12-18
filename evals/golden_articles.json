@@ -1,0 +1,61 @@
+{
+  "_readme": "TEMPLATE. Replace the sample items with 40-100 real articles you have hand-labelled. Remove \"_template\": true from each item you replace. Labels: gate.expect_pass = should survive Pipeline 1; gate.content_format = one of breaking_news|deep_analysis|paper|opinion|noise; topics = sparse map of topic_key -> 0..3 (0 Unrelated, 1 Tangential, 2 Secondary theme, 3 Core subject); omitted topic = 0. For gate=false items, topics may be omitted.",
+  "version": 1,
+  "model": "jev-1.14.0",
+  "items": [
+    {
+      "_template": true,
+      "id": "g001",
+      "title": "Lab releases open-weight 70B model that beats prior SOTA on coding benchmarks",
+      "lead": "The model ships under a permissive license with weights on Hugging Face and posts new highs on SWE-bench and HumanEval.",
+      "full_body": "Replace with the real article text (max 7000 chars).",
+      "gate": { "expect_pass": true, "content_format": "breaking_news" },
+      "topics": { "foundation_models": 3, "open_source_ecosystem": 3, "ai_coding_devex": 2 }
+    },
+    {
+      "_template": true,
+      "id": "g002",
+      "title": "Paper: speculative decoding with learned draft heads cuts latency 2.4x",
+      "lead": "We propose a draft-head architecture for LLM serving that improves throughput in vLLM without quality loss.",
+      "full_body": "Replace with the real article text (max 7000 chars).",
+      "gate": { "expect_pass": true, "content_format": "paper" },
+      "topics": { "inference_systems": 3, "foundation_models": 1 }
+    },
+    {
+      "_template": true,
+      "id": "g003",
+      "title": "EU finalises guidance on general-purpose AI obligations",
+      "lead": "Regulators published the code of practice that model providers must follow under the AI Act.",
+      "full_body": "Replace with the real article text (max 7000 chars).",
+      "gate": { "expect_pass": true, "content_format": "breaking_news" },
+      "topics": { "ai_regulation_policy": 3, "ai_governance_safety": 2 }
+    },
+    {
+      "_template": true,
+      "id": "g004",
+      "title": "Startup raises $120M Series B to build robot foundation models",
+      "lead": "The round values the humanoid-robotics company at $1.1B and funds a new VLA training cluster.",
+      "full_body": "Replace with the real article text (max 7000 chars).",
+      "gate": { "expect_pass": true, "content_format": "breaking_news" },
+      "topics": { "ai_funding_ma": 3, "robotics_embodied_ai": 3, "chips_compute_infra": 1 }
+    },
+    {
+      "_template": true,
+      "id": "g005",
+      "title": "Why we are thrilled to announce our new partnership program",
+      "lead": "Our best-in-class synergy platform empowers customers to unlock value at scale.",
+      "full_body": "Replace with the real article text (max 7000 chars).",
+      "gate": { "expect_pass": false, "content_format": "noise" },
+      "topics": {}
+    },
+    {
+      "_template": true,
+      "id": "g006",
+      "title": "Ten gadgets on sale this weekend",
+      "lead": "Headphones, vacuums and smart plugs at record-low prices.",
+      "full_body": "Replace with the real article text (max 7000 chars).",
+      "gate": { "expect_pass": false, "content_format": "noise" },
+      "topics": {}
+    }
+  ]
+}
