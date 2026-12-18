@@ -66,7 +66,7 @@ Status: DONE = already built and verified. Format: EARS (WHEN/IF/WHILE ... THE s
 - **FR-053 Cold start** Must. IF a user has no affinity, THEN ranking degrades to recency (all scores 0, tie-break `published_at desc`); no onboarding picker (see OQ-4).
 
 ### Pipeline 1 ingest and gate (PRD 4.2)
-- **FR-060 Feed polling** Must. Every 15 min, fetch the top 15 items of each feed: arXiv cs.AI, cs.CL, cs.LG; Hugging Face Daily Papers; OpenAI; Anthropic; DeepMind; Hacker News; TechCrunch AI; VentureBeat AI; Ars Technica AI; Simon Willison; Import AI.
+- **FR-060 Feed polling** Must. Every 15 min, fetch the top 15 items of each feed: Hugging Face Daily Papers (sole research source; arXiv dropped); OpenAI; Anthropic; DeepMind; Hacker News; TechCrunch AI; VentureBeat AI; Ars Technica AI; The Verge AI; Wired AI; MIT Technology Review AI; Simon Willison; Import AI.
   - AC: IF one feed fails, THEN other feeds still process and the failure is logged.
 - **FR-061 Canonicalize and dedupe** Must. Compute `url_hash = sha256(canonical_url)` and check Supabase before calling Jev.
   - AC: GIVEN an existing hash, THEN zero Jev calls are made for it; the same article seen in two feeds in one run inserts once.

@@ -62,7 +62,7 @@ Content formats (`articles.content_format`): `breaking_news`, `deep_analysis`, `
 ## Ingest rules
 
 - Dedup key: `articles.url_hash = sha256(canonical_url)` (hex, 64 chars). Check Supabase before calling Jev.
-- Feeds (top 15 items each): arXiv cs.AI/cs.CL/cs.LG, Hugging Face Daily Papers, OpenAI, Anthropic, DeepMind, Hacker News, TechCrunch AI, VentureBeat AI, Ars Technica AI, Simon Willison, Import AI.
+- Feeds (top 15 items each): Hugging Face Daily Papers (sole research source; arXiv dropped), OpenAI, Anthropic, DeepMind, Hacker News, TechCrunch AI, VentureBeat AI, Ars Technica AI, The Verge AI, Wired AI, MIT Technology Review AI, Simon Willison, Import AI.
 - 3-tier scraping waterfall (cheapest first): (1) RSS `<content:encoded>` stripped locally if > 1,200 chars; (2) HTTP GET + Readability/DOM extraction in an n8n Code node; (3) `GET https://r.jina.ai/<canonical_url>` only if tier 2 yields < 500 chars. Truncate `full_body` to 7,000 chars.
 - Workflow cadence: A every 15 min; B every 5 min, batch of 15 ordered by `published_at desc`.
 

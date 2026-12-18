@@ -30,7 +30,7 @@ Non-English content; iOS-specific work; push notifications; social features; com
 Fifteen fixed keys, identical in every layer (see `CLAUDE.md`): `foundation_models`, `agentic_workflows`, `inference_systems`, `ai_coding_devex`, `rag_knowledge_graphs`, `enterprise_ai_roi`, `ai_governance_safety`, `ai_regulation_policy`, `chips_compute_infra`, `open_source_ecosystem`, `robotics_embodied_ai`, `multimodal_media_gen`, `ai_funding_ma`, `cybersecurity_ai`, `scientific_ai`.
 
 ### 4.2 Pipeline 1 — Ingest & gate (n8n, every 15 min)
-- Poll feeds, top 15 items each: arXiv cs.AI/cs.CL/cs.LG, Hugging Face Daily Papers, OpenAI, Anthropic, DeepMind, Hacker News, TechCrunch AI, VentureBeat AI, Ars Technica AI, Simon Willison, Import AI.
+- Poll feeds, top 15 items each: Hugging Face Daily Papers (sole research source; arXiv dropped), OpenAI, Anthropic, DeepMind, Hacker News, TechCrunch AI, VentureBeat AI, Ars Technica AI, The Verge AI, Wired AI, MIT Technology Review AI, Simon Willison, Import AI.
 - Dedupe on `articles.url_hash = sha256(canonical_url)`.
 - Jev gate on title + lead: `is_substantive_news` ≥ 0.70, `in_domain_universe` ≥ 0.75, `is_pure_pr_puff` ≤ 0.65, `content_format` ≠ `noise`.
 - Insert survivors with `status = 'pending_scoring'`, storing `raw_rss_html` if present.

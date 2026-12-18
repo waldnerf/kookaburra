@@ -9,9 +9,11 @@ let pass = 0;
 const t = async (name, fn) => { await fn(); pass++; console.log('ok  ', name); };
 
 // ---- Feed List
-await t('feed list: 13 feeds, https urls', async () => {
+await t('feed list: 13 feeds (no arXiv; press feeds present), https urls', async () => {
   const { out } = await runCode(codeOf(P1, 'Feed List'));
   assert.equal(out.length, 13);
+  assert(!out.some((o) => /arxiv/i.test(o.json.url)));
+  for (const id of ['verge_ai', 'wired_ai', 'mit_tr_ai']) assert(out.some((o) => o.json.feed_id === id), id);
   assert(out.every((o) => /^https:\/\//.test(o.json.url) && o.json.max_items === 15));
 });
 
