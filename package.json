@@ -8,8 +8,13 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "next lint",
-    "test:unit": "node --experimental-strip-types --test tests/*.test.ts",
-    "eval:dry": "node evals/run_jev_eval.mjs --dry-run"
+    "eval:dry": "node evals/run_jev_eval.mjs --dry-run",
+    "test:keys": "node --test tests/topic_keys.test.mjs",
+    "test:lib": "node --test tests/lib.test.mjs",
+    "test:sql": "bash supabase/tests/run.sh",
+    "test:n8n": "node n8n/tests/run_tests.mjs && node n8n/tests/static_checks.mjs",
+    "test:e2e": "bash e2e/run.sh",
+    "test:all": "npm run typecheck && npm run lint && npm run test:keys && npm run test:lib && npm run eval:dry && npm run test:n8n && npm run test:sql && npm run test:e2e"
   },
   "dependencies": {
     "@fontsource-variable/fraunces": "^5.1.0",

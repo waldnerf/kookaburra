@@ -32,6 +32,7 @@ export function SwipeCard({ item, dwellMs, locked, exitDir, onDecide, onRead }: 
   const nopeOpacity = useTransform(x, [-120, -20], [1, 0]);
   const [burst, setBurst] = useState<{ x: number; y: number; k: number } | null>(null);
   const decided = useRef(false);
+  const likePending = useRef(false); // a double-tap like is animating toward commit
   const down = useRef<{ t: number; x: number; y: number } | null>(null);
   const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
 
@@ -53,12 +54,13 @@ export function SwipeCard({ item, dwellMs, locked, exitDir, onDecide, onRead }: 
   };
   const onPointerUp = (e: React.PointerEvent) => {
     const d = down.current; down.current = null;
-    if (!d || locked || decided.current) return;
+    if (!d || locked || decided.current || likePending.current) return;
     const now = performance.now();
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10 || now - d.t > 250) return; // not a tap
     const prev = lastTap.current;
     if (prev && now - prev.t < DOUBLE_TAP_MS && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 40) {
       lastTap.current = null;
+      likePending.current = true;
       const r = ref.current!.getBoundingClientRect();
       setBurst({ x: e.clientX - r.left, y: e.clientY - r.top, k: now });
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) navigator.vibrate(30);
