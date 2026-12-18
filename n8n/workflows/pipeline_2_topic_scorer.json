@@ -1,0 +1,307 @@
+{
+  "name": "Pipeline 2 - Topic Scorer",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000012",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000013",
+      "name": "Claim Batch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "authentication": "none",
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/rpc/claim_pending_articles",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"p_limit\": 15}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "Scrape Waterfall",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 2 / Scrape Waterfall (fixed order): tier 1 RSS content:encoded (>1200 chars stripped)\n//   -> tier 2 HTTP GET + Readability-lite DOM extraction -> tier 3 r.jina.ai only if tier 2 < 500 chars.\n// full_body truncated to 7000. Uses this.helpers.httpRequest (built in); no npm imports.\nconst T1_MIN = 1200, T2_MIN = 500, BODY_MAX = 7000, MIN_USABLE = 80;\nconst UA = 'Mozilla/5.0 (compatible; KookaburraBot/1.0)';\n\nconst ENT = { amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", nbsp: ' ' };\nfunction decodeEntities(s) {\n  return String(s).replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === '#') {\n      const cp = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      try { return String.fromCodePoint(cp); } catch (x) { return m; }\n    }\n    return ENT[e.toLowerCase()] ?? m;\n  });\n}\nfunction stripHtml(html) {\n  return decodeEntities(String(html ?? '')\n    .replace(/<!--[\\s\\S]*?-->/g, ' ')\n    .replace(/<(script|style)\\b[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<\\/(p|div|li|h[1-6]|blockquote)>|<br\\s*\\/?>/gi, '\\n')\n    .replace(/<[^>]+>/g, ' '))\n    .replace(/[ \\t\\f\\v\\u00a0]+/g, ' ').replace(/ ?\\n ?/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').replace(/\\u0000/g, '').trim();\n}\nconst linkDensity = (inner) => {\n  const t = stripHtml(inner).length || 1;\n  const l = (inner.match(/<a\\b[\\s\\S]*?<\\/a>/gi) || []).reduce((n, a) => n + stripHtml(a).length, 0);\n  return l / t;\n};\nfunction blocksText(container) {\n  const parts = [];\n  const re = /<(p|h[1-4]|li|blockquote|pre)\\b[^>]*>([\\s\\S]*?)<\\/\\1>/gi;\n  let m;\n  while ((m = re.exec(container))) {\n    const tag = m[1].toLowerCase(), inner = m[2];\n    const t = stripHtml(inner).replace(/\\s+/g, ' ');\n    const min = /^h/.test(tag) ? 8 : tag === 'li' ? 40 : 25;\n    if (t.length < min) continue;\n    if (linkDensity(inner) > 0.6) continue;\n    parts.push(t);\n  }\n  return parts.join('\\n\\n');\n}\nfunction metaImage(html, base) {\n  for (const re of [\n    /<meta\\b[^>]*\\b(?:property|name)\\s*=\\s*[\"'](?:og:image|twitter:image)[\"'][^>]*\\bcontent\\s*=\\s*[\"']([^\"']+)[\"']/i,\n    /<meta\\b[^>]*\\bcontent\\s*=\\s*[\"']([^\"']+)[\"'][^>]*\\b(?:property|name)\\s*=\\s*[\"'](?:og:image|twitter:image)[\"']/i,\n  ]) {\n    const m = re.exec(html);\n    if (m) { try { const u = new URL(decodeEntities(m[1]), base); if (/^https?:$/.test(u.protocol)) return u.toString(); } catch (e) { /* ignore */ } }\n  }\n  return null;\n}\n// Readability-lite: drop chrome, prefer <article>, then <main>, then whole body; keep dense paragraphs.\nfunction readabilityLite(html, base) {\n  const image = metaImage(html, base);\n  const h = html.replace(/<!--[\\s\\S]*?-->/g, '')\n    .replace(/<(script|style|noscript|svg|iframe|form|template|nav|header|footer|aside)\\b[\\s\\S]*?<\\/\\1>/gi, '');\n  const cands = [];\n  const arts = [...h.matchAll(/<article\\b[^>]*>([\\s\\S]*?)<\\/article>/gi)].map((m) => blocksText(m[1])).sort((a, b) => b.length - a.length);\n  if (arts[0]) cands.push(arts[0]);\n  const main = /<main\\b[^>]*>([\\s\\S]*?)<\\/main>/i.exec(h);\n  if (main) cands.push(blocksText(main[1]));\n  cands.push(blocksText(h));\n  const text = cands.find((c) => c.length >= T2_MIN) ?? cands.reduce((a, b) => (b.length > a.length ? b : a), '');\n  return { text, image };\n}\nfunction cleanJina(t) {\n  let s = String(t ?? '');\n  const i = s.indexOf('Markdown Content:');\n  if (i >= 0) s = s.slice(i + 'Markdown Content:'.length);\n  return s.replace(/!\\[[^\\]]*\\]\\([^)]*\\)/g, '').replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1')\n    .replace(/^#{1,6}\\s*/gm, '').replace(/\\*\\*|__/g, '').replace(/\\u0000/g, '').replace(/\\n{3,}/g, '\\n\\n').trim();\n}\nasync function get(url, headers, timeout) {\n  const r = await this.helpers.httpRequest({ method: 'GET', url, headers, timeout, json: false, returnFullResponse: false });\n  const s = Buffer.isBuffer(r) ? r.toString('utf8') : typeof r === 'string' ? r : JSON.stringify(r);\n  return s.slice(0, 2000000);\n}\nasync function pool(list, n, fn) {\n  const res = new Array(list.length); let i = 0;\n  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const j = i++; res[j] = await fn(list[j]); } }));\n  return res;\n}\nasync function scrape(row) {\n  const rss = stripHtml(row.raw_rss_html);\n  const base = { id: row.id, title: row.title, lead: row.lead, scoring_attempts: row.scoring_attempts, image_url: row.image_url ?? null };\n  if (rss.length > T1_MIN) return { ...base, full_body: rss.slice(0, BODY_MAX), scrape_tier: 1, found_image: null };\n  const url = row.canonical_url || row.url;\n  let t2 = '', image = null;\n  try {\n    const html = await get.call(this, url, { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' }, 15000);\n    const r = readabilityLite(html, url); t2 = r.text; image = r.image;\n  } catch (e) { console.log('TIER2_FAILED', row.id, String(e.message).slice(0, 120)); }\n  let body = t2, tier = 2;\n  if (t2.length < T2_MIN) {\n    try {\n      const t3 = cleanJina(await get.call(this, 'https://r.jina.ai/' + url, { 'User-Agent': UA, Accept: 'text/plain' }, 25000));\n      if (t3.length > t2.length) { body = t3; tier = 3; }\n    } catch (e) { console.log('TIER3_FAILED', row.id, String(e.message).slice(0, 120)); }\n  }\n  if (body.length < MIN_USABLE && rss.length >= MIN_USABLE) { body = rss; tier = 1; }\n  if (body.length < MIN_USABLE) return { ...base, scrape_error: 'scrape_failed: no usable body (tier2=' + t2.length + ' chars)' };\n  return { ...base, full_body: body.slice(0, BODY_MAX), scrape_tier: tier, found_image: image };\n}\nconst rows = $input.all().map((i) => i.json).filter((r) => r && r.id);\nconst done = await pool(rows, 5, (r) => scrape.call(this, r).catch((e) => ({ id: r.id, title: r.title, scoring_attempts: r.scoring_attempts, scrape_error: 'scrape_exception: ' + String(e.message).slice(0, 200) })));\nconsole.log('SCRAPE claimed', rows.length, 'ok', done.filter((d) => !d.scrape_error).length);\nreturn done.map((d) => ({ json: d }));"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000015",
+      "name": "Build Score Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 2 / Build Score Payloads: one `score` call per (article, topic) = 15 per article. title + body (<=7000).\n// Jev adapter: mirrors evals/run_jev_eval.mjs (ADAPTER 1-4 + gateDecision + sparseWeights + constants) exactly.\n// Injected into every Code node that talks to Jev by n8n/build_workflows.mjs. Fix adapters in evals/ first, then here.\nconst JEV_URL = 'https://api.typesafe.ai/v1/systemone';\nconst JEV_MODEL = 'jev-1.14.0'; // pinned\nconst TOPIC_KEYS = [\n  'foundation_models', 'agentic_workflows', 'inference_systems', 'ai_coding_devex',\n  'rag_knowledge_graphs', 'enterprise_ai_roi', 'ai_governance_safety', 'ai_regulation_policy',\n  'chips_compute_infra', 'open_source_ecosystem', 'robotics_embodied_ai', 'multimodal_media_gen',\n  'ai_funding_ma', 'cybersecurity_ai', 'scientific_ai',\n];\nconst TOPIC_DESC = {\n  foundation_models: 'New LLM/multimodal releases, weights, benchmarks, capabilities.',\n  agentic_workflows: 'Autonomous AI agents, tool use, MCP, multi-agent orchestration.',\n  inference_systems: 'Model serving, quantization, speculative decoding, vLLM, latency/cost.',\n  ai_coding_devex: 'AI code editors, coding agents, automated testing, SDLC tooling.',\n  rag_knowledge_graphs: 'RAG, embeddings, vector databases, knowledge graphs.',\n  enterprise_ai_roi: 'Production deployments, change management, case studies, ROI.',\n  ai_governance_safety: 'Guardrails, evals, observability, red-teaming, alignment, control planes.',\n  ai_regulation_policy: 'EU AI Act, export controls, copyright lawsuits, government policy.',\n  chips_compute_infra: 'GPUs, ASICs, foundries, data center power, cloud capacity.',\n  open_source_ecosystem: 'Open-weight models, permissive licenses, local inference, frameworks.',\n  robotics_embodied_ai: 'Humanoids, VLA models, autonomous vehicles, physical AI.',\n  multimodal_media_gen: 'Image, video, audio, 3D generation models and creative pipelines.',\n  ai_funding_ma: 'Venture rounds, acquisitions, acqui-hires, startup valuations.',\n  cybersecurity_ai: 'AI offensive/defensive security, prompt injection, vulnerability research.',\n  scientific_ai: 'AI for biology, drug discovery, materials science, climate, mathematics.',\n};\nconst FORMATS = ['breaking_news', 'deep_analysis', 'paper', 'opinion', 'noise'];\nconst GATE = { substantive: 0.70, domain: 0.75, pr_puff_max: 0.65 };\nconst SCORE = { min_confidence: 0.45, min_weight: 0.25, body_max_chars: 7000 };\n\nfunction buildGatePayload({ title, lead }) {\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\nLEAD: ${lead ?? ''}`,\n    tasks: [\n      { name: 'is_substantive_news', primitive: 'noul', question: 'Is this a substantive news item or research result, not filler?' },\n      { name: 'in_domain_universe', primitive: 'noul', question: 'Is this about AI or closely related tech?' },\n      { name: 'is_pure_pr_puff', primitive: 'noul', question: 'Is this pure marketing/PR puff with no concrete news?' },\n      { name: 'content_format', primitive: 'choice', options: FORMATS, question: 'What is the content format?' },\n    ],\n  };\n}\nfunction parseGateResponse(json) {\n  const r = json?.results ?? json;\n  const noul = (k) => Number(r?.[k]?.value ?? r?.[k]?.confidence ?? r?.[k]);\n  const out = {\n    is_substantive_news: noul('is_substantive_news'),\n    in_domain_universe: noul('in_domain_universe'),\n    is_pure_pr_puff: noul('is_pure_pr_puff'),\n    content_format: r?.content_format?.value ?? r?.content_format?.choice ?? r?.content_format,\n  };\n  if ([out.is_substantive_news, out.in_domain_universe, out.is_pure_pr_puff].some(Number.isNaN) || !FORMATS.includes(out.content_format)) {\n    throw new Error('unrecognised gate response shape: ' + JSON.stringify(json).slice(0, 400));\n  }\n  return out;\n}\nfunction gateDecision(g) {\n  return g.is_substantive_news >= GATE.substantive && g.in_domain_universe >= GATE.domain &&\n         g.is_pure_pr_puff <= GATE.pr_puff_max && g.content_format !== 'noise';\n}\nfunction buildScorePayload({ title, full_body }, topic) {\n  const body = String(full_body ?? '').slice(0, SCORE.body_max_chars);\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\n\\n${body}`,\n    tasks: [{\n      name: topic, primitive: 'score', min: 0, max: 3,\n      rubric: { 0: 'Unrelated', 1: 'Tangential', 2: 'Secondary theme', 3: 'Core subject' },\n      question: `How central is this topic to the article? Topic \"${topic}\": ${TOPIC_DESC[topic]}`,\n    }],\n  };\n}\nfunction parseScoreResponse(json, topic) {\n  const r = (json?.results ?? json)?.[topic] ?? json?.results ?? json;\n  const score = Number(r?.value ?? r?.score);\n  const confidence = Number(r?.confidence);\n  if (Number.isNaN(score) || Number.isNaN(confidence)) throw new Error('unrecognised score response shape: ' + JSON.stringify(json).slice(0, 400));\n  return { score, confidence };\n}\nfunction sparseWeights(perTopic) {\n  const out = {};\n  for (const [k, { score, confidence }] of Object.entries(perTopic)) {\n    const w = score / 3.0;\n    if (confidence < SCORE.min_confidence || w < SCORE.min_weight) continue;\n    out[k] = Math.round(w * 1e4) / 1e4;\n  }\n  return out;\n}\nconst out = [];\nfor (const i of $input.all()) {\n  const a = i.json;\n  if (a.scrape_error) continue;\n  for (const topic of TOPIC_KEYS) out.push({ json: { id: a.id, topic, payload: buildScorePayload({ title: a.title, full_body: a.full_body }, topic) } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000016",
+      "name": "Jev Score",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "authentication": "none",
+        "method": "POST",
+        "url": "https://api.typesafe.ai/v1/systemone",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.JEV_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 15,
+              "batchInterval": 0
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000017",
+      "name": "Aggregate Scores",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 2 / Aggregate Scores: per article, parse its 15 Jev responses, apply drop rules (sparseWeights),\n// emit PATCH body. Any missing/failed topic call => whole article is a failure (no partial weights).\n// OQ-10: empty weights => status 'ready' with {}. OQ-5: failure at attempts >= 3 => 'failed'.\n// Jev adapter: mirrors evals/run_jev_eval.mjs (ADAPTER 1-4 + gateDecision + sparseWeights + constants) exactly.\n// Injected into every Code node that talks to Jev by n8n/build_workflows.mjs. Fix adapters in evals/ first, then here.\nconst JEV_URL = 'https://api.typesafe.ai/v1/systemone';\nconst JEV_MODEL = 'jev-1.14.0'; // pinned\nconst TOPIC_KEYS = [\n  'foundation_models', 'agentic_workflows', 'inference_systems', 'ai_coding_devex',\n  'rag_knowledge_graphs', 'enterprise_ai_roi', 'ai_governance_safety', 'ai_regulation_policy',\n  'chips_compute_infra', 'open_source_ecosystem', 'robotics_embodied_ai', 'multimodal_media_gen',\n  'ai_funding_ma', 'cybersecurity_ai', 'scientific_ai',\n];\nconst TOPIC_DESC = {\n  foundation_models: 'New LLM/multimodal releases, weights, benchmarks, capabilities.',\n  agentic_workflows: 'Autonomous AI agents, tool use, MCP, multi-agent orchestration.',\n  inference_systems: 'Model serving, quantization, speculative decoding, vLLM, latency/cost.',\n  ai_coding_devex: 'AI code editors, coding agents, automated testing, SDLC tooling.',\n  rag_knowledge_graphs: 'RAG, embeddings, vector databases, knowledge graphs.',\n  enterprise_ai_roi: 'Production deployments, change management, case studies, ROI.',\n  ai_governance_safety: 'Guardrails, evals, observability, red-teaming, alignment, control planes.',\n  ai_regulation_policy: 'EU AI Act, export controls, copyright lawsuits, government policy.',\n  chips_compute_infra: 'GPUs, ASICs, foundries, data center power, cloud capacity.',\n  open_source_ecosystem: 'Open-weight models, permissive licenses, local inference, frameworks.',\n  robotics_embodied_ai: 'Humanoids, VLA models, autonomous vehicles, physical AI.',\n  multimodal_media_gen: 'Image, video, audio, 3D generation models and creative pipelines.',\n  ai_funding_ma: 'Venture rounds, acquisitions, acqui-hires, startup valuations.',\n  cybersecurity_ai: 'AI offensive/defensive security, prompt injection, vulnerability research.',\n  scientific_ai: 'AI for biology, drug discovery, materials science, climate, mathematics.',\n};\nconst FORMATS = ['breaking_news', 'deep_analysis', 'paper', 'opinion', 'noise'];\nconst GATE = { substantive: 0.70, domain: 0.75, pr_puff_max: 0.65 };\nconst SCORE = { min_confidence: 0.45, min_weight: 0.25, body_max_chars: 7000 };\n\nfunction buildGatePayload({ title, lead }) {\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\nLEAD: ${lead ?? ''}`,\n    tasks: [\n      { name: 'is_substantive_news', primitive: 'noul', question: 'Is this a substantive news item or research result, not filler?' },\n      { name: 'in_domain_universe', primitive: 'noul', question: 'Is this about AI or closely related tech?' },\n      { name: 'is_pure_pr_puff', primitive: 'noul', question: 'Is this pure marketing/PR puff with no concrete news?' },\n      { name: 'content_format', primitive: 'choice', options: FORMATS, question: 'What is the content format?' },\n    ],\n  };\n}\nfunction parseGateResponse(json) {\n  const r = json?.results ?? json;\n  const noul = (k) => Number(r?.[k]?.value ?? r?.[k]?.confidence ?? r?.[k]);\n  const out = {\n    is_substantive_news: noul('is_substantive_news'),\n    in_domain_universe: noul('in_domain_universe'),\n    is_pure_pr_puff: noul('is_pure_pr_puff'),\n    content_format: r?.content_format?.value ?? r?.content_format?.choice ?? r?.content_format,\n  };\n  if ([out.is_substantive_news, out.in_domain_universe, out.is_pure_pr_puff].some(Number.isNaN) || !FORMATS.includes(out.content_format)) {\n    throw new Error('unrecognised gate response shape: ' + JSON.stringify(json).slice(0, 400));\n  }\n  return out;\n}\nfunction gateDecision(g) {\n  return g.is_substantive_news >= GATE.substantive && g.in_domain_universe >= GATE.domain &&\n         g.is_pure_pr_puff <= GATE.pr_puff_max && g.content_format !== 'noise';\n}\nfunction buildScorePayload({ title, full_body }, topic) {\n  const body = String(full_body ?? '').slice(0, SCORE.body_max_chars);\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\n\\n${body}`,\n    tasks: [{\n      name: topic, primitive: 'score', min: 0, max: 3,\n      rubric: { 0: 'Unrelated', 1: 'Tangential', 2: 'Secondary theme', 3: 'Core subject' },\n      question: `How central is this topic to the article? Topic \"${topic}\": ${TOPIC_DESC[topic]}`,\n    }],\n  };\n}\nfunction parseScoreResponse(json, topic) {\n  const r = (json?.results ?? json)?.[topic] ?? json?.results ?? json;\n  const score = Number(r?.value ?? r?.score);\n  const confidence = Number(r?.confidence);\n  if (Number.isNaN(score) || Number.isNaN(confidence)) throw new Error('unrecognised score response shape: ' + JSON.stringify(json).slice(0, 400));\n  return { score, confidence };\n}\nfunction sparseWeights(perTopic) {\n  const out = {};\n  for (const [k, { score, confidence }] of Object.entries(perTopic)) {\n    const w = score / 3.0;\n    if (confidence < SCORE.min_confidence || w < SCORE.min_weight) continue;\n    out[k] = Math.round(w * 1e4) / 1e4;\n  }\n  return out;\n}\nconst MAX_ATTEMPTS = 3;\nconst articles = $('Scrape Waterfall').all().map((i) => i.json).filter((a) => !a.scrape_error);\nconst sources = $('Build Score Payloads').all();\nconst per = {}; // id -> { topic: {score,confidence} | {error} }\n$input.all().forEach((res, i) => {\n  const p = res.pairedItem;\n  const idx = typeof p === 'number' ? p : (p && typeof p.item === 'number' ? p.item : i);\n  const src = sources[idx] && sources[idx].json;\n  if (!src) return;\n  per[src.id] = per[src.id] || {};\n  try {\n    if (!res.json || res.json.error) throw new Error('jev call failed: ' + JSON.stringify(res.json && res.json.error).slice(0, 200));\n    per[src.id][src.topic] = parseScoreResponse(res.json, src.topic);\n  } catch (e) { per[src.id][src.topic] = { error: String(e.message).slice(0, 200) }; }\n});\nconst out = [];\nlet ready = 0, failed = 0;\nfor (const a of articles) {\n  const m = per[a.id] || {};\n  const bad = TOPIC_KEYS.filter((k) => !m[k] || m[k].error);\n  let patch;\n  if (bad.length) {\n    patch = { failed_reason: ('jev_scoring_failed: ' + bad.length + ' topics (' + bad.slice(0, 3).join(',') + ') ' + (m[bad[0]] && m[bad[0]].error || 'no response')).slice(0, 500) };\n    if ((a.scoring_attempts || 0) >= MAX_ATTEMPTS) patch.status = 'failed';\n    failed++;\n  } else {\n    patch = {\n      full_body: String(a.full_body).slice(0, SCORE.body_max_chars),\n      scrape_tier: a.scrape_tier,\n      topic_weights: sparseWeights(m),\n      status: 'ready',\n      scored_at: new Date().toISOString(),\n      failed_reason: null,\n    };\n    if (!a.image_url && a.found_image) patch.image_url = a.found_image;\n    ready++;\n  }\n  out.push({ json: { id: a.id, patch } });\n}\nconsole.log('SCORE_STATS ready', ready, 'jev_failed', failed);\nreturn out;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000018",
+      "name": "Collect Scrape Failures",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 2 / Collect Scrape Failures: OQ-5 retry cap. Below the cap the row stays pending_scoring (claim lease\n// expires after 10 min and it is retried); at the cap it becomes failed with failed_reason.\nconst MAX_ATTEMPTS = 3;\nreturn $input.all().map((i) => i.json).filter((a) => a.scrape_error).map((a) => {\n  const patch = { failed_reason: String(a.scrape_error).slice(0, 500) };\n  if ((a.scoring_attempts || 0) >= MAX_ATTEMPTS) patch.status = 'failed';\n  return { json: { id: a.id, patch } };\n});"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000019",
+      "name": "Patch Article",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "authentication": "none",
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/articles?id=eq.{{ $json.id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.patch) }}",
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 0
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Claim Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Batch": {
+      "main": [
+        [
+          {
+            "node": "Scrape Waterfall",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrape Waterfall": {
+      "main": [
+        [
+          {
+            "node": "Build Score Payloads",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Collect Scrape Failures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Score Payloads": {
+      "main": [
+        [
+          {
+            "node": "Jev Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jev Score": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Scores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Scores": {
+      "main": [
+        [
+          {
+            "node": "Patch Article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Scrape Failures": {
+      "main": [
+        [
+          {
+            "node": "Patch Article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 600
+  }
+}

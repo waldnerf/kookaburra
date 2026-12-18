@@ -1,0 +1,408 @@
+{
+  "name": "Pipeline 1 - Ingest and Gate",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Feed List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 1 / Feed List: one item per feed. Edit here (or in the built JSON) to add feeds.\n// URLs flagged \"unconfirmed\" in n8n/README.md could not be verified (no network at build time).\nconst FEEDS = [\n  { feed_id: 'arxiv_cs_ai', publisher: 'arXiv cs.AI', publisher_domain: 'arxiv.org', url: 'https://export.arxiv.org/rss/cs.AI' },\n  { feed_id: 'arxiv_cs_cl', publisher: 'arXiv cs.CL', publisher_domain: 'arxiv.org', url: 'https://export.arxiv.org/rss/cs.CL' },\n  { feed_id: 'arxiv_cs_lg', publisher: 'arXiv cs.LG', publisher_domain: 'arxiv.org', url: 'https://export.arxiv.org/rss/cs.LG' },\n  { feed_id: 'hf_papers', publisher: 'Hugging Face Daily Papers', publisher_domain: 'huggingface.co', url: 'https://jamesg.blog/hf-papers.xml' },\n  { feed_id: 'openai', publisher: 'OpenAI', publisher_domain: 'openai.com', url: 'https://openai.com/news/rss.xml' },\n  { feed_id: 'anthropic', publisher: 'Anthropic', publisher_domain: 'anthropic.com', url: 'https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml' },\n  { feed_id: 'deepmind', publisher: 'Google DeepMind', publisher_domain: 'deepmind.google', url: 'https://deepmind.google/blog/rss.xml' },\n  { feed_id: 'hacker_news', publisher: 'Hacker News', publisher_domain: 'news.ycombinator.com', domain_from_link: true, url: 'https://hnrss.org/newest?q=AI+OR+LLM&points=100' },\n  { feed_id: 'techcrunch_ai', publisher: 'TechCrunch', publisher_domain: 'techcrunch.com', url: 'https://techcrunch.com/category/artificial-intelligence/feed/' },\n  { feed_id: 'venturebeat_ai', publisher: 'VentureBeat', publisher_domain: 'venturebeat.com', url: 'https://venturebeat.com/category/ai/feed/' },\n  { feed_id: 'ars_ai', publisher: 'Ars Technica', publisher_domain: 'arstechnica.com', url: 'https://arstechnica.com/ai/feed/' },\n  { feed_id: 'simon_willison', publisher: 'Simon Willison', publisher_domain: 'simonwillison.net', url: 'https://simonwillison.net/atom/everything/' },\n  { feed_id: 'import_ai', publisher: 'Import AI', publisher_domain: 'importai.substack.com', url: 'https://importai.substack.com/feed' },\n];\nreturn FEEDS.map((f) => ({ json: { ...f, max_items: 15 } }));"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Fetch Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "authentication": "none",
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (compatible; KookaburraBot/1.0)"
+            },
+            {
+              "name": "Accept",
+              "value": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Parse Feeds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 1 / Parse Feeds: RSS/Atom -> normalized rows (top 15 per feed), canonical URL, sha256 url_hash, in-run dedupe.\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto.\nconst crypto = require('crypto');\nconst TRACKING = /^(utm_|fbclid$|gclid$|mc_cid$|mc_eid$)/i;\n\n// OQ-8: https, lowercase host, strip fragment, strip utm_*/click-id params, strip trailing slash.\nfunction canonicalizeUrl(raw) {\n  let u;\n  try { u = new URL(String(raw).trim()); } catch (e) { return null; }\n  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;\n  u.protocol = 'https:';\n  if (u.port === '80' || u.port === '443') u.port = '';\n  u.hash = '';\n  for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k)) u.searchParams.delete(k);\n  u.pathname = u.pathname.replace(/\\/+$/, '');\n  let s = u.toString();\n  if (u.pathname === '/' && !u.search) s = s.replace(/\\/$/, '');\n  return s;\n}\nconst sha256Hex = (s) => crypto.createHash('sha256').update(s).digest('hex');\n\nconst ENT = { amp: '&', lt: '<', gt: '>', quot: '\"', apos: \"'\", nbsp: ' ' };\nfunction decodeEntities(s) {\n  return String(s).replace(/&(#x[0-9a-f]+|#\\d+|[a-z]+);/gi, (m, e) => {\n    if (e[0] === '#') {\n      const cp = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);\n      try { return String.fromCodePoint(cp); } catch (x) { return m; }\n    }\n    return ENT[e.toLowerCase()] ?? m;\n  });\n}\nfunction stripHtml(html) {\n  return decodeEntities(String(html ?? '')\n    .replace(/<(script|style)\\b[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<\\/(p|div|li|h[1-6]|blockquote)>|<br\\s*\\/?>/gi, '\\n')\n    .replace(/<[^>]+>/g, ' '))\n    .replace(/[ \\t\\f\\v\\u00a0]+/g, ' ').replace(/ ?\\n ?/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').replace(/\\u0000/g, '').trim();\n}\n// Text of the first <name>...</name>; CDATA kept verbatim, otherwise entity-decoded.\nfunction tagText(block, name) {\n  const m = new RegExp('<' + name + '(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)</' + name + '>', 'i').exec(block);\n  if (!m) return '';\n  const raw = m[1];\n  if (/<!\\[CDATA\\[/.test(raw)) return raw.replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1').trim();\n  return decodeEntities(raw).trim();\n}\nfunction attr(tag, name) {\n  const m = new RegExp('\\\\b' + name + '\\\\s*=\\\\s*(\"([^\"]*)\"|\\'([^\\']*)\\')', 'i').exec(tag);\n  return m ? decodeEntities(m[2] ?? m[3]) : '';\n}\nfunction itemLink(block) {\n  const t = tagText(block, 'link');\n  if (/^https?:\\/\\//i.test(t)) return t;\n  const tags = block.match(/<link\\b[^>]*>/gi) || [];\n  const pick = tags.find((x) => /rel\\s*=\\s*[\"']alternate[\"']/i.test(x) && attr(x, 'href')) || tags.find((x) => !/rel\\s*=/i.test(x) && attr(x, 'href'));\n  if (pick) return attr(pick, 'href');\n  const guid = tagText(block, 'guid');\n  return /^https?:\\/\\//i.test(guid) ? guid : '';\n}\nfunction itemImage(block, html) {\n  const mc = (block.match(/<media:(?:content|thumbnail)\\b[^>]*>/gi) || []).find((x) => attr(x, 'url') && (!attr(x, 'medium') || attr(x, 'medium') === 'image') && !/video|audio/i.test(attr(x, 'type')));\n  if (mc) return attr(mc, 'url');\n  const enc = (block.match(/<(?:enclosure|link)\\b[^>]*>/gi) || []).find((x) => /image\\//i.test(attr(x, 'type')) && (attr(x, 'url') || attr(x, 'href')));\n  if (enc) return attr(enc, 'url') || attr(enc, 'href');\n  const img = /<img\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']/i.exec(html || '');\n  if (img && /^https?:\\/\\//i.test(img[1]) && !/1x1|pixel|spacer|tracking/i.test(img[1])) return decodeEntities(img[1]);\n  return null;\n}\nfunction hostOf(u) { try { return new URL(u).hostname.replace(/^www\\./, ''); } catch (e) { return null; } }\n\nconst feeds = $('Feed List').all();\nconst results = $input.all();\nconst seen = new Set();\nconst out = [];\nresults.forEach((res, i) => {\n  const p = res.pairedItem;\n  const idx = typeof p === 'number' ? p : (p && typeof p.item === 'number' ? p.item : i);\n  const feed = feeds[idx] && feeds[idx].json;\n  if (!feed) return;\n  const xml = res.json && res.json.data;\n  if (!res.json || res.json.error || typeof xml !== 'string' || !xml.trim()) {\n    console.log('FEED_FAILED', feed.feed_id, feed.url, JSON.stringify(res.json && res.json.error || 'empty').slice(0, 200));\n    return;\n  }\n  const blocks = [...xml.matchAll(/<(item|entry)(?:\\s[^>]*)?>([\\s\\S]*?)<\\/\\1>/gi)].map((m) => m[2]).slice(0, feed.max_items || 15);\n  let kept = 0;\n  for (const b of blocks) {\n    const title = stripHtml(tagText(b, 'title'));\n    const link = itemLink(b);\n    const canonical = link && canonicalizeUrl(link);\n    if (!title || !canonical) continue;\n    const hash = sha256Hex(canonical);\n    if (seen.has(hash)) continue;\n    seen.add(hash);\n    const encoded = tagText(b, 'content:encoded') || tagText(b, 'content');\n    const desc = tagText(b, 'description') || tagText(b, 'summary') || encoded;\n    let lead = stripHtml(desc).replace(/\\s+/g, ' ');\n    if (lead.length < 20) lead = '';\n    lead = lead.slice(0, 600);\n    let ts = Date.parse(tagText(b, 'pubDate') || tagText(b, 'published') || tagText(b, 'updated') || tagText(b, 'dc:date'));\n    const now = Date.now();\n    if (Number.isNaN(ts) || ts > now + 3600e3) ts = now;\n    const domain = (feed.domain_from_link && hostOf(canonical)) || feed.publisher_domain;\n    out.push({ json: {\n      feed_id: feed.feed_id,\n      row: {\n        url: link,\n        canonical_url: canonical,\n        url_hash: hash,\n        title: title.slice(0, 500),\n        lead: lead || null,\n        publisher: feed.publisher,\n        publisher_domain: domain,\n        favicon_url: 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domain) + '&sz=64',\n        image_url: itemImage(b, encoded || desc),\n        published_at: new Date(ts).toISOString(),\n        raw_rss_html: encoded ? encoded.replace(/\\u0000/g, '').slice(0, 100000) : null,\n      },\n    } });\n    kept++;\n  }\n  console.log('FEED_OK', feed.feed_id, 'items', blocks.length, 'kept', kept);\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "Chunk Hashes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 1 / Chunk Hashes: batches of 40 url_hashes for the Supabase existence check (keeps URLs short).\nconst hashes = $input.all().map((i) => i.json.row.url_hash);\nconst out = [];\nfor (let i = 0; i < hashes.length; i += 40) out.push({ json: { hash_list: hashes.slice(i, i + 40).join(',') } });\nreturn out;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "Check Existing Hashes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "authentication": "none",
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/articles?select=url_hash&url_hash=in.({{ $json.hash_list }})",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "Filter New",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 1 / Filter New: drop articles whose url_hash already exists (zero Jev calls for them).\nconst existing = new Set($input.all().map((i) => i.json && i.json.url_hash).filter(Boolean));\nconst all = $('Parse Feeds').all();\nconst fresh = all.filter((i) => !existing.has(i.json.row.url_hash));\nconsole.log('DEDUPE parsed', all.length, 'existing', existing.size, 'new', fresh.length);\nreturn fresh.map((i) => ({ json: i.json }));"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Build Gate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 1 / Build Gate Payload: input = title + lead.\n// Jev adapter: mirrors evals/run_jev_eval.mjs (ADAPTER 1-4 + gateDecision + sparseWeights + constants) exactly.\n// Injected into every Code node that talks to Jev by n8n/build_workflows.mjs. Fix adapters in evals/ first, then here.\nconst JEV_URL = 'https://api.typesafe.ai/v1/systemone';\nconst JEV_MODEL = 'jev-1.14.0'; // pinned\nconst TOPIC_KEYS = [\n  'foundation_models', 'agentic_workflows', 'inference_systems', 'ai_coding_devex',\n  'rag_knowledge_graphs', 'enterprise_ai_roi', 'ai_governance_safety', 'ai_regulation_policy',\n  'chips_compute_infra', 'open_source_ecosystem', 'robotics_embodied_ai', 'multimodal_media_gen',\n  'ai_funding_ma', 'cybersecurity_ai', 'scientific_ai',\n];\nconst TOPIC_DESC = {\n  foundation_models: 'New LLM/multimodal releases, weights, benchmarks, capabilities.',\n  agentic_workflows: 'Autonomous AI agents, tool use, MCP, multi-agent orchestration.',\n  inference_systems: 'Model serving, quantization, speculative decoding, vLLM, latency/cost.',\n  ai_coding_devex: 'AI code editors, coding agents, automated testing, SDLC tooling.',\n  rag_knowledge_graphs: 'RAG, embeddings, vector databases, knowledge graphs.',\n  enterprise_ai_roi: 'Production deployments, change management, case studies, ROI.',\n  ai_governance_safety: 'Guardrails, evals, observability, red-teaming, alignment, control planes.',\n  ai_regulation_policy: 'EU AI Act, export controls, copyright lawsuits, government policy.',\n  chips_compute_infra: 'GPUs, ASICs, foundries, data center power, cloud capacity.',\n  open_source_ecosystem: 'Open-weight models, permissive licenses, local inference, frameworks.',\n  robotics_embodied_ai: 'Humanoids, VLA models, autonomous vehicles, physical AI.',\n  multimodal_media_gen: 'Image, video, audio, 3D generation models and creative pipelines.',\n  ai_funding_ma: 'Venture rounds, acquisitions, acqui-hires, startup valuations.',\n  cybersecurity_ai: 'AI offensive/defensive security, prompt injection, vulnerability research.',\n  scientific_ai: 'AI for biology, drug discovery, materials science, climate, mathematics.',\n};\nconst FORMATS = ['breaking_news', 'deep_analysis', 'paper', 'opinion', 'noise'];\nconst GATE = { substantive: 0.70, domain: 0.75, pr_puff_max: 0.65 };\nconst SCORE = { min_confidence: 0.45, min_weight: 0.25, body_max_chars: 7000 };\n\nfunction buildGatePayload({ title, lead }) {\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\nLEAD: ${lead ?? ''}`,\n    tasks: [\n      { name: 'is_substantive_news', primitive: 'noul', question: 'Is this a substantive news item or research result, not filler?' },\n      { name: 'in_domain_universe', primitive: 'noul', question: 'Is this about AI or closely related tech?' },\n      { name: 'is_pure_pr_puff', primitive: 'noul', question: 'Is this pure marketing/PR puff with no concrete news?' },\n      { name: 'content_format', primitive: 'choice', options: FORMATS, question: 'What is the content format?' },\n    ],\n  };\n}\nfunction parseGateResponse(json) {\n  const r = json?.results ?? json;\n  const noul = (k) => Number(r?.[k]?.value ?? r?.[k]?.confidence ?? r?.[k]);\n  const out = {\n    is_substantive_news: noul('is_substantive_news'),\n    in_domain_universe: noul('in_domain_universe'),\n    is_pure_pr_puff: noul('is_pure_pr_puff'),\n    content_format: r?.content_format?.value ?? r?.content_format?.choice ?? r?.content_format,\n  };\n  if ([out.is_substantive_news, out.in_domain_universe, out.is_pure_pr_puff].some(Number.isNaN) || !FORMATS.includes(out.content_format)) {\n    throw new Error('unrecognised gate response shape: ' + JSON.stringify(json).slice(0, 400));\n  }\n  return out;\n}\nfunction gateDecision(g) {\n  return g.is_substantive_news >= GATE.substantive && g.in_domain_universe >= GATE.domain &&\n         g.is_pure_pr_puff <= GATE.pr_puff_max && g.content_format !== 'noise';\n}\nfunction buildScorePayload({ title, full_body }, topic) {\n  const body = String(full_body ?? '').slice(0, SCORE.body_max_chars);\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\n\\n${body}`,\n    tasks: [{\n      name: topic, primitive: 'score', min: 0, max: 3,\n      rubric: { 0: 'Unrelated', 1: 'Tangential', 2: 'Secondary theme', 3: 'Core subject' },\n      question: `How central is this topic to the article? Topic \"${topic}\": ${TOPIC_DESC[topic]}`,\n    }],\n  };\n}\nfunction parseScoreResponse(json, topic) {\n  const r = (json?.results ?? json)?.[topic] ?? json?.results ?? json;\n  const score = Number(r?.value ?? r?.score);\n  const confidence = Number(r?.confidence);\n  if (Number.isNaN(score) || Number.isNaN(confidence)) throw new Error('unrecognised score response shape: ' + JSON.stringify(json).slice(0, 400));\n  return { score, confidence };\n}\nfunction sparseWeights(perTopic) {\n  const out = {};\n  for (const [k, { score, confidence }] of Object.entries(perTopic)) {\n    const w = score / 3.0;\n    if (confidence < SCORE.min_confidence || w < SCORE.min_weight) continue;\n    out[k] = Math.round(w * 1e4) / 1e4;\n  }\n  return out;\n}\nreturn $input.all().map((i) => {\n  const payload = buildGatePayload({ title: i.json.row.title, lead: i.json.row.lead });\n  return { json: { ...i.json, payload, input_chars: payload.input.length } };\n});"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "Jev Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "authentication": "none",
+        "method": "POST",
+        "url": "https://api.typesafe.ai/v1/systemone",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.JEV_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 0
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "Apply Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pipeline 1 / Apply Gate: parse Jev responses, keep survivors (all four conditions), build insert rows.\n// Jev failure => article not inserted, re-evaluated next run (hash not stored).\n// Jev adapter: mirrors evals/run_jev_eval.mjs (ADAPTER 1-4 + gateDecision + sparseWeights + constants) exactly.\n// Injected into every Code node that talks to Jev by n8n/build_workflows.mjs. Fix adapters in evals/ first, then here.\nconst JEV_URL = 'https://api.typesafe.ai/v1/systemone';\nconst JEV_MODEL = 'jev-1.14.0'; // pinned\nconst TOPIC_KEYS = [\n  'foundation_models', 'agentic_workflows', 'inference_systems', 'ai_coding_devex',\n  'rag_knowledge_graphs', 'enterprise_ai_roi', 'ai_governance_safety', 'ai_regulation_policy',\n  'chips_compute_infra', 'open_source_ecosystem', 'robotics_embodied_ai', 'multimodal_media_gen',\n  'ai_funding_ma', 'cybersecurity_ai', 'scientific_ai',\n];\nconst TOPIC_DESC = {\n  foundation_models: 'New LLM/multimodal releases, weights, benchmarks, capabilities.',\n  agentic_workflows: 'Autonomous AI agents, tool use, MCP, multi-agent orchestration.',\n  inference_systems: 'Model serving, quantization, speculative decoding, vLLM, latency/cost.',\n  ai_coding_devex: 'AI code editors, coding agents, automated testing, SDLC tooling.',\n  rag_knowledge_graphs: 'RAG, embeddings, vector databases, knowledge graphs.',\n  enterprise_ai_roi: 'Production deployments, change management, case studies, ROI.',\n  ai_governance_safety: 'Guardrails, evals, observability, red-teaming, alignment, control planes.',\n  ai_regulation_policy: 'EU AI Act, export controls, copyright lawsuits, government policy.',\n  chips_compute_infra: 'GPUs, ASICs, foundries, data center power, cloud capacity.',\n  open_source_ecosystem: 'Open-weight models, permissive licenses, local inference, frameworks.',\n  robotics_embodied_ai: 'Humanoids, VLA models, autonomous vehicles, physical AI.',\n  multimodal_media_gen: 'Image, video, audio, 3D generation models and creative pipelines.',\n  ai_funding_ma: 'Venture rounds, acquisitions, acqui-hires, startup valuations.',\n  cybersecurity_ai: 'AI offensive/defensive security, prompt injection, vulnerability research.',\n  scientific_ai: 'AI for biology, drug discovery, materials science, climate, mathematics.',\n};\nconst FORMATS = ['breaking_news', 'deep_analysis', 'paper', 'opinion', 'noise'];\nconst GATE = { substantive: 0.70, domain: 0.75, pr_puff_max: 0.65 };\nconst SCORE = { min_confidence: 0.45, min_weight: 0.25, body_max_chars: 7000 };\n\nfunction buildGatePayload({ title, lead }) {\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\nLEAD: ${lead ?? ''}`,\n    tasks: [\n      { name: 'is_substantive_news', primitive: 'noul', question: 'Is this a substantive news item or research result, not filler?' },\n      { name: 'in_domain_universe', primitive: 'noul', question: 'Is this about AI or closely related tech?' },\n      { name: 'is_pure_pr_puff', primitive: 'noul', question: 'Is this pure marketing/PR puff with no concrete news?' },\n      { name: 'content_format', primitive: 'choice', options: FORMATS, question: 'What is the content format?' },\n    ],\n  };\n}\nfunction parseGateResponse(json) {\n  const r = json?.results ?? json;\n  const noul = (k) => Number(r?.[k]?.value ?? r?.[k]?.confidence ?? r?.[k]);\n  const out = {\n    is_substantive_news: noul('is_substantive_news'),\n    in_domain_universe: noul('in_domain_universe'),\n    is_pure_pr_puff: noul('is_pure_pr_puff'),\n    content_format: r?.content_format?.value ?? r?.content_format?.choice ?? r?.content_format,\n  };\n  if ([out.is_substantive_news, out.in_domain_universe, out.is_pure_pr_puff].some(Number.isNaN) || !FORMATS.includes(out.content_format)) {\n    throw new Error('unrecognised gate response shape: ' + JSON.stringify(json).slice(0, 400));\n  }\n  return out;\n}\nfunction gateDecision(g) {\n  return g.is_substantive_news >= GATE.substantive && g.in_domain_universe >= GATE.domain &&\n         g.is_pure_pr_puff <= GATE.pr_puff_max && g.content_format !== 'noise';\n}\nfunction buildScorePayload({ title, full_body }, topic) {\n  const body = String(full_body ?? '').slice(0, SCORE.body_max_chars);\n  return {\n    model: JEV_MODEL,\n    input: `TITLE: ${title}\\n\\n${body}`,\n    tasks: [{\n      name: topic, primitive: 'score', min: 0, max: 3,\n      rubric: { 0: 'Unrelated', 1: 'Tangential', 2: 'Secondary theme', 3: 'Core subject' },\n      question: `How central is this topic to the article? Topic \"${topic}\": ${TOPIC_DESC[topic]}`,\n    }],\n  };\n}\nfunction parseScoreResponse(json, topic) {\n  const r = (json?.results ?? json)?.[topic] ?? json?.results ?? json;\n  const score = Number(r?.value ?? r?.score);\n  const confidence = Number(r?.confidence);\n  if (Number.isNaN(score) || Number.isNaN(confidence)) throw new Error('unrecognised score response shape: ' + JSON.stringify(json).slice(0, 400));\n  return { score, confidence };\n}\nfunction sparseWeights(perTopic) {\n  const out = {};\n  for (const [k, { score, confidence }] of Object.entries(perTopic)) {\n    const w = score / 3.0;\n    if (confidence < SCORE.min_confidence || w < SCORE.min_weight) continue;\n    out[k] = Math.round(w * 1e4) / 1e4;\n  }\n  return out;\n}\nconst sources = $('Build Gate Payload').all();\nconst results = $input.all();\nlet evaluated = 0, failed = 0, inputChars = 0;\nconst rows = [];\nresults.forEach((res, i) => {\n  const p = res.pairedItem;\n  const idx = typeof p === 'number' ? p : (p && typeof p.item === 'number' ? p.item : i);\n  const src = sources[idx] && sources[idx].json;\n  if (!src) return;\n  inputChars += src.input_chars || 0;\n  try {\n    if (!res.json || res.json.error) throw new Error('jev call failed: ' + JSON.stringify(res.json && res.json.error).slice(0, 200));\n    const g = parseGateResponse(res.json);\n    evaluated++;\n    if (!gateDecision(g)) return;\n    rows.push({ json: { feed_id: src.feed_id, row: {\n      ...src.row,\n      content_format: g.content_format,\n      jev_gate: { model: JEV_MODEL, ...g, thresholds: GATE, evaluated_at: new Date().toISOString() },\n    } } });\n  } catch (e) {\n    failed++;\n    console.log('GATE_FAILED', src.feed_id, src.row.url, String(e.message).slice(0, 200));\n  }\n});\nconst stats = { items_evaluated: evaluated, gate_failures: failed, gate_passed: rows.length, total_input_chars: inputChars };\nconsole.log('GATE_STATS', JSON.stringify(stats));\nif (rows.length) rows[0].json._run_stats = stats;\nreturn rows;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "Insert Article",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        0
+      ],
+      "parameters": {
+        "authentication": "none",
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/articles?on_conflict=url_hash",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "resolution=ignore-duplicates,return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.row) }}",
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 0
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Feed List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Feed List": {
+      "main": [
+        [
+          {
+            "node": "Fetch Feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Feed": {
+      "main": [
+        [
+          {
+            "node": "Parse Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Feeds": {
+      "main": [
+        [
+          {
+            "node": "Chunk Hashes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk Hashes": {
+      "main": [
+        [
+          {
+            "node": "Check Existing Hashes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Existing Hashes": {
+      "main": [
+        [
+          {
+            "node": "Filter New",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New": {
+      "main": [
+        [
+          {
+            "node": "Build Gate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Gate Payload": {
+      "main": [
+        [
+          {
+            "node": "Jev Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jev Gate": {
+      "main": [
+        [
+          {
+            "node": "Apply Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Gate": {
+      "main": [
+        [
+          {
+            "node": "Insert Article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 900
+  }
+}
