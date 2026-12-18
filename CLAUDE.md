@@ -88,6 +88,12 @@ Deck (`get_personalized_deck`): unseen `ready` articles from last 72h, `score = 
 Header: favicon + publisher + relative age + format pill + dwell ring (0→15s). Body: OG image (else deterministic topic gradient), bold headline, ~280-char lead, top 2–3 topic chips with `%`. Dock: Dislike ✕ · Read Full ↗ · Like ♥.
 Gestures: double-tap = Like (heart burst + `navigator.vibrate(30)`); swipe right = Like; swipe left = Dislike; Read Full = bottom sheet with `full_body` (`opened_full = true`).
 
+## Spec-driven development (SDD)
+
+Vendored from [zhsama/claude-sub-agent](https://github.com/zhsama/claude-sub-agent) @ `ff1f025` (prompts reviewed; Markdown only): 8 `spec-*` agents in `.claude/agents/` and `/agent-workflow` in `.claude/commands/`.
+Use for new features: `spec-analyst` → `spec-architect` → `spec-planner` → `spec-developer` → `spec-reviewer`/`spec-tester` → `spec-validator`. Specs go in `.claude/specs/`.
+**This file overrides any stack suggestion from those agents** (Supabase RPC logic, n8n via `pipeline-worker`, fixed 15 topic keys, Jev pinned). Use `pipeline-worker` and `qa-tester` for n8n and verification; do not let `spec-developer` edit `n8n/workflows/`.
+
 ## Repo layout
 
 ```
