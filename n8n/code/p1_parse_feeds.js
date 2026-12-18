@@ -1,4 +1,7 @@
-// Pipeline 1 / Parse Feeds: RSS/Atom -> normalized rows (top 15 per feed), canonical URL, sha256 url_hash, in-run dedupe.
+// Pipeline 1 / Parse Feeds: fetch each feed (primary url, then optional fallback_urls in order; first with >=1 parsed item wins),
+// then RSS/Atom -> normalized rows (top 15 per feed), canonical URL, sha256 url_hash, in-run dedupe.
+// A failed feed (non-2xx/timeout/network/zero items on every URL) logs FEED_FAILED and never fails the run.
+// Uses this.helpers.httpRequest (built in), 15s timeout, bounded concurrency.
 // Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto.
 const crypto = require('crypto');
 const TRACKING = /^(utm_|fbclid$|gclid$|mc_cid$|mc_eid$)/i;
@@ -68,30 +71,19 @@ function itemImage(block, html) {
 }
 function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return null; } }
 
-const feeds = $('Feed List').all();
-const results = $input.all();
-const seen = new Set();
-const out = [];
-results.forEach((res, i) => {
-  const p = res.pairedItem;
-  const idx = typeof p === 'number' ? p : (p && typeof p.item === 'number' ? p.item : i);
-  const feed = feeds[idx] && feeds[idx].json;
-  if (!feed) return;
-  const xml = res.json && res.json.data;
-  if (!res.json || res.json.error || typeof xml !== 'string' || !xml.trim()) {
-    console.log('FEED_FAILED', feed.feed_id, feed.url, JSON.stringify(res.json && res.json.error || 'empty').slice(0, 200));
-    return;
-  }
+const FETCH_TIMEOUT = 15000, CONCURRENCY = 4;
+const UA = 'Mozilla/5.0 (compatible; KookaburraBot/1.0)';
+const ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*';
+
+// Parse one feed document into candidate rows (valid title + canonical link), before cross-feed dedupe.
+function parseFeed(feed, xml) {
   const blocks = [...xml.matchAll(/<(item|entry)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi)].map((m) => m[2]).slice(0, feed.max_items || 15);
-  let kept = 0;
+  const cands = [];
   for (const b of blocks) {
     const title = stripHtml(tagText(b, 'title'));
     const link = itemLink(b);
     const canonical = link && canonicalizeUrl(link);
     if (!title || !canonical) continue;
-    const hash = sha256Hex(canonical);
-    if (seen.has(hash)) continue;
-    seen.add(hash);
     const encoded = tagText(b, 'content:encoded') || tagText(b, 'content');
     const desc = tagText(b, 'description') || tagText(b, 'summary') || encoded;
     let lead = stripHtml(desc).replace(/\s+/g, ' ');
@@ -101,24 +93,66 @@ results.forEach((res, i) => {
     const now = Date.now();
     if (Number.isNaN(ts) || ts > now + 3600e3) ts = now;
     const domain = (feed.domain_from_link && hostOf(canonical)) || feed.publisher_domain;
-    out.push({ json: {
-      feed_id: feed.feed_id,
-      row: {
-        url: link,
-        canonical_url: canonical,
-        url_hash: hash,
-        title: title.slice(0, 500),
-        lead: lead || null,
-        publisher: feed.publisher,
-        publisher_domain: domain,
-        favicon_url: 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domain) + '&sz=64',
-        image_url: itemImage(b, encoded || desc),
-        published_at: new Date(ts).toISOString(),
-        raw_rss_html: encoded ? encoded.replace(/\u0000/g, '').slice(0, 100000) : null,
-      },
+    cands.push({ hash: sha256Hex(canonical), row: {
+      url: link,
+      canonical_url: canonical,
+      url_hash: sha256Hex(canonical),
+      title: title.slice(0, 500),
+      lead: lead || null,
+      publisher: feed.publisher,
+      publisher_domain: domain,
+      favicon_url: 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domain) + '&sz=64',
+      image_url: itemImage(b, encoded || desc),
+      published_at: new Date(ts).toISOString(),
+      raw_rss_html: encoded ? encoded.replace(/\u0000/g, '').slice(0, 100000) : null,
     } });
+  }
+  return { blocks: blocks.length, cands };
+}
+
+async function fetchText(url) {
+  const r = await this.helpers.httpRequest({ method: 'GET', url, headers: { 'User-Agent': UA, Accept: ACCEPT }, timeout: FETCH_TIMEOUT, json: false, returnFullResponse: false });
+  return (Buffer.isBuffer(r) ? r.toString('utf8') : typeof r === 'string' ? r : '').slice(0, 5000000);
+}
+async function pool(list, n, fn) {
+  const res = new Array(list.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const j = i++; res[j] = await fn(list[j]); } }));
+  return res;
+}
+// Sequential per feed: primary first, then fallbacks (https only) until one yields >=1 parsed item.
+async function loadFeed(feed) {
+  const urls = [feed.url, ...(Array.isArray(feed.fallback_urls) ? feed.fallback_urls : [])].filter((u) => /^https:\/\//i.test(String(u)));
+  const attempts = [];
+  for (let k = 0; k < urls.length; k++) {
+    try {
+      const xml = await fetchText.call(this, urls[k]);
+      if (!xml.trim()) throw new Error('empty response');
+      const parsed = parseFeed(feed, xml);
+      if (!parsed.cands.length) throw new Error('zero items');
+      return { feed, parsed, url: urls[k], fallback: k > 0, attempts };
+    } catch (e) {
+      attempts.push({ url: urls[k], error: String((e && (e.message || e.code)) || e).slice(0, 120) });
+    }
+  }
+  return { feed, parsed: null, attempts };
+}
+
+const loaded = await pool($input.all().map((i) => i.json).filter((f) => f && f.url), CONCURRENCY, (f) => loadFeed.call(this, f));
+const seen = new Set();
+const out = [];
+for (const r of loaded) {
+  const { feed } = r;
+  if (!r.parsed) {
+    console.log('FEED_FAILED', feed.feed_id, 'attempts', JSON.stringify(r.attempts));
+    continue;
+  }
+  let kept = 0;
+  for (const c of r.parsed.cands) {
+    if (seen.has(c.hash)) continue;
+    seen.add(c.hash);
+    out.push({ json: { feed_id: feed.feed_id, feed_url_used: r.url, feed_used_fallback: r.fallback, row: c.row } });
     kept++;
   }
-  console.log('FEED_OK', feed.feed_id, 'items', blocks.length, 'kept', kept);
-});
+  console.log('FEED_OK', feed.feed_id, r.fallback ? 'FALLBACK' : 'primary', r.url, 'items', r.parsed.blocks, 'kept', kept, r.attempts.length ? 'failed_before ' + JSON.stringify(r.attempts) : '');
+}
 return out;

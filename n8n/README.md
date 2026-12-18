@@ -28,8 +28,14 @@ No external npm packages are needed (`NODE_FUNCTION_ALLOW_EXTERNAL` can stay emp
 
 ## Behaviour notes
 
-- Pipeline 1 (15 min): 13 feeds -> top 15 each -> canonical URL (https, lowercase host, no fragment, no `utm_*`/fbclid/gclid/mc_*, no trailing slash) -> sha256 -> existing-hash check against Supabase (no Jev for known hashes) -> Jev gate (<=5 concurrent) -> insert `pending_scoring` with `Prefer: resolution=ignore-duplicates`. Jev failure = not inserted, retried next run. Run stats (`GATE_STATS`, `DEDUPE`, `FEED_*`) go to the Code-node console log; `_run_stats` is attached to the first inserted item.
+- Pipeline 1 (15 min): 13 feeds (fetched inside the `Parse Feeds` Code node, 15s timeout, 4 concurrent) -> top 15 each -> canonical URL (https, lowercase host, no fragment, no `utm_*`/fbclid/gclid/mc_*, no trailing slash) -> sha256 -> existing-hash check against Supabase (no Jev for known hashes) -> Jev gate (<=5 concurrent) -> insert `pending_scoring` with `Prefer: resolution=ignore-duplicates`. Jev failure = not inserted, retried next run. Run stats (`GATE_STATS`, `DEDUPE`, `FEED_*`) go to the Code-node console log; `_run_stats` is attached to the first inserted item.
 - Pipeline 2 (5 min): `claim_pending_articles` (limit 15) -> scrape waterfall (tier 1 >1,200 chars, tier 2 HTTP + readability-lite, tier 3 `r.jina.ai` only if tier 2 < 500) -> 15 `score` calls per article (15 concurrent per batch) -> PATCH `full_body`, `scrape_tier`, `topic_weights`, `status='ready'`, `scored_at`. Failures: row stays `pending_scoring` (lease expires after 10 min) until `scoring_attempts >= 3`, then `failed` + `failed_reason`. Empty weights => `ready` with `{}`. If tier 2 finds an `og:image` and the row has none, `image_url` is set.
+
+## Feed fallbacks
+
+A feed may carry `fallback_urls` (https only) in `code/p1_feed_list.js`. Per feed, `Parse Feeds` tries `url`, then each fallback in order, stopping at the first that returns 2xx and parses to >=1 item (a non-2xx, timeout, network error or zero-item feed moves on to the next URL). Each emitted item carries in-flight `feed_url_used` and `feed_used_fallback` (not in the insert `row`; no DB change). Console log per feed: `FEED_OK <id> primary|FALLBACK <url> ...` or `FEED_FAILED <id> attempts [...]`; a dead feed never fails the run.
+
+Configured: `hf_papers` -> `https://papers.takara.ai/api/feed`; `anthropic` -> `https://travino.github.io/feeds/feed_anthropic.xml`. All fallbacks are unverified community mirrors; check them before relying on them. Other feeds have none.
 
 ## Feed URLs: confirmation status
 

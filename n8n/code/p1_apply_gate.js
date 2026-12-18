@@ -16,7 +16,7 @@ results.forEach((res, i) => {
     const g = parseGateResponse(res.json);
     evaluated++;
     if (!gateDecision(g)) return;
-    rows.push({ json: { feed_id: src.feed_id, row: {
+    rows.push({ json: { feed_id: src.feed_id, feed_url_used: src.feed_url_used, feed_used_fallback: src.feed_used_fallback, row: {
       ...src.row,
       content_format: g.content_format,
       jev_gate: { model: JEV_MODEL, ...g, thresholds: GATE, evaluated_at: new Date().toISOString() },

@@ -37,12 +37,7 @@ const write = (file, obj) => writeFileSync(path.join(here, 'workflows', file), J
   const nodes = [
     node('Every 15 Minutes', 'n8n-nodes-base.scheduleTrigger', 1.2, [0, 0], { rule: { interval: [{ field: 'minutes', minutesInterval: 15 }] } }),
     codeNode('Feed List', 'p1_feed_list.js', [220, 0]),
-    http('Fetch Feed', [440, 0], {
-      method: 'GET', url: '={{ $json.url }}', sendHeaders: true,
-      headerParameters: { parameters: [{ name: 'User-Agent', value: 'Mozilla/5.0 (compatible; KookaburraBot/1.0)' }, { name: 'Accept', value: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' }] },
-      options: { timeout: 20000, redirect: { redirect: { followRedirects: true, maxRedirects: 5 } }, response: { response: { responseFormat: 'text' } }, batching: { batch: { batchSize: 1, batchInterval: 0 } } },
-    }, { retryOnFail: true, maxTries: 2, waitBetweenTries: 2000, onError: 'continueRegularOutput' }),
-    codeNode('Parse Feeds', 'p1_parse_feeds.js', [660, 0]),
+    codeNode('Parse Feeds', 'p1_parse_feeds.js', [440, 0]),
     codeNode('Chunk Hashes', 'p1_chunk_hashes.js', [880, 0]),
     http('Check Existing Hashes', [1100, 0], {
       method: 'GET', url: '={{ $env.SUPABASE_URL }}/rest/v1/articles?select=url_hash&url_hash=in.({{ $json.hash_list }})',

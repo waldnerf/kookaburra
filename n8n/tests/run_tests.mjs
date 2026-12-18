@@ -15,6 +15,8 @@ await t('feed list: 13 feeds (no arXiv; press feeds present), https urls', async
   assert(!out.some((o) => /arxiv/i.test(o.json.url)));
   for (const id of ['verge_ai', 'wired_ai', 'mit_tr_ai']) assert(out.some((o) => o.json.feed_id === id), id);
   assert(out.every((o) => /^https:\/\//.test(o.json.url) && o.json.max_items === 15));
+  const fb = Object.fromEntries(out.filter((o) => o.json.fallback_urls).map((o) => [o.json.feed_id, o.json.fallback_urls]));
+  assert.deepEqual(fb, { hf_papers: ['https://papers.takara.ai/api/feed'], anthropic: ['https://travino.github.io/feeds/feed_anthropic.xml'] });
 });
 
 // ---- Parse feeds: canonicalize + sha256 + dedupe + RSS/Atom
@@ -27,11 +29,9 @@ const RSS = `<?xml version="1.0"?><rss xmlns:content="x" xmlns:media="m"><channe
 </channel></rss>`;
 const ATOM = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Atom Post</title><link rel="alternate" href="https://simonwillison.net/2026/Mar/1/x/"/><published>2026-03-01T00:00:00Z</published><summary>Summary of the atom post here.</summary></entry></feed>`;
 await t('parse feeds: canonical url + sha256 + dedupe + image + atom', async () => {
-  const feeds = [{ feed_id: 'f1', publisher: 'P', publisher_domain: 'example.com', url: 'u', max_items: 15 }, { feed_id: 'f2', publisher: 'SW', publisher_domain: 'simonwillison.net', url: 'u2', max_items: 15 }, { feed_id: 'f3', publisher: 'X', publisher_domain: 'x.com', url: 'u3', max_items: 15 }];
-  const { out } = await runCode(codeOf(P1, 'Parse Feeds'), {
-    nodes: { 'Feed List': feeds },
-    input: [{ json: { data: RSS }, pairedItem: { item: 0 } }, { json: { data: ATOM }, pairedItem: { item: 1 } }, { json: { error: 'boom' }, pairedItem: { item: 2 } }],
-  });
+  const feeds = [{ feed_id: 'f1', publisher: 'P', publisher_domain: 'example.com', url: 'https://a.test/1', max_items: 15 }, { feed_id: 'f2', publisher: 'SW', publisher_domain: 'simonwillison.net', url: 'https://a.test/2', max_items: 15 }, { feed_id: 'f3', publisher: 'X', publisher_domain: 'x.com', url: 'https://a.test/3', max_items: 15 }];
+  const docs = { 'https://a.test/1': RSS, 'https://a.test/2': ATOM };
+  const { out } = await runCode(codeOf(P1, 'Parse Feeds'), { input: feeds, helpers: { httpRequest: async ({ url }) => { if (!docs[url]) throw new Error('boom'); return docs[url]; } } });
   assert.equal(out.length, 3); // dup collapsed, failed feed skipped
   const r = out[0].json.row;
   assert.equal(r.canonical_url, 'https://example.com/Post?id=2');
@@ -45,6 +45,83 @@ await t('parse feeds: canonical url + sha256 + dedupe + image + atom', async () 
   assert.equal(out[1].json.row.canonical_url, 'https://example.com/other');
   assert.equal(out[1].json.row.image_url, 'https://cdn.example.com/o.png');
   assert.equal(out[2].json.row.canonical_url, 'https://simonwillison.net/2026/Mar/1/x');
+});
+
+// ---- Fetch fallbacks (stub HTTP)
+const FB_DOC = (n) => `<rss><channel><item><title>Fallback ${n}</title><link>https://fb.example.org/${n}</link></item></channel></rss>`;
+const PR_DOC = (n) => `<rss><channel><item><title>Primary ${n}</title><link>https://pr.example.org/${n}</link></item></channel></rss>`;
+const EMPTY = '<rss><channel><title>empty</title></channel></rss>';
+const mkFeed = (id, extra = {}) => ({ feed_id: id, publisher: id, publisher_domain: id + '.test', url: `https://${id}.test/feed`, max_items: 15, ...extra });
+async function runFetch(feeds, responses) {
+  const calls = [];
+  const helpers = { httpRequest: async ({ url, timeout }) => {
+    calls.push(url);
+    assert.equal(timeout, 15000);
+    const r = responses[url];
+    if (r instanceof Error) throw r;
+    if (r === undefined) throw new Error('Request failed with status code 500');
+    return r;
+  } };
+  const res = await runCode(codeOf(P1, 'Parse Feeds'), { input: feeds, helpers });
+  return { ...res, calls };
+}
+await t('fetch fallback: primary ok -> fallback not called', async () => {
+  const f = mkFeed('a', { fallback_urls: ['https://a-fb.test/f'] });
+  const { out, calls, logs } = await runFetch([f], { [f.url]: PR_DOC(1), 'https://a-fb.test/f': FB_DOC(1) });
+  assert.deepEqual(calls, [f.url]);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].json.feed_used_fallback, false);
+  assert.equal(out[0].json.feed_url_used, f.url);
+  assert(logs.some((l) => l.includes('FEED_OK') && l.includes(f.url)));
+});
+await t('fetch fallback: primary 500 -> fallback used and flagged; row shape unchanged', async () => {
+  const f = mkFeed('a', { fallback_urls: ['https://a-fb.test/f'] });
+  const { out, calls, logs } = await runFetch([f], { 'https://a-fb.test/f': FB_DOC(1) });
+  assert.deepEqual(calls, [f.url, 'https://a-fb.test/f']);
+  assert.equal(out[0].json.feed_used_fallback, true);
+  assert.equal(out[0].json.feed_url_used, 'https://a-fb.test/f');
+  assert.deepEqual(Object.keys(out[0].json.row).sort(), ['canonical_url', 'favicon_url', 'image_url', 'lead', 'published_at', 'publisher', 'publisher_domain', 'raw_rss_html', 'title', 'url', 'url_hash']);
+  assert(logs.some((l) => l.includes('FALLBACK') && l.includes('https://a-fb.test/f')));
+});
+await t('fetch fallback: primary empty feed -> fallback used; second fallback only if first fails', async () => {
+  const f = mkFeed('a', { fallback_urls: ['https://a-fb.test/1', 'https://a-fb.test/2'] });
+  const r1 = await runFetch([f], { [f.url]: EMPTY, 'https://a-fb.test/1': EMPTY, 'https://a-fb.test/2': FB_DOC(2) });
+  assert.deepEqual(r1.calls, [f.url, 'https://a-fb.test/1', 'https://a-fb.test/2']);
+  assert.equal(r1.out[0].json.feed_url_used, 'https://a-fb.test/2');
+  const r2 = await runFetch([f], { [f.url]: EMPTY, 'https://a-fb.test/1': FB_DOC(1), 'https://a-fb.test/2': FB_DOC(2) });
+  assert.deepEqual(r2.calls, [f.url, 'https://a-fb.test/1']);
+  assert(r2.out[0].json.feed_used_fallback);
+});
+await t('fetch fallback: all fail -> FEED_FAILED with attempts, other feeds still processed', async () => {
+  const bad = mkFeed('bad', { fallback_urls: ['https://bad-fb.test/f'] });
+  const good = mkFeed('good');
+  const { out, logs } = await runFetch([bad, good], { [good.url]: PR_DOC(9), 'https://bad-fb.test/f': new Error('ETIMEDOUT') });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].json.feed_id, 'good');
+  const l = logs.find((x) => x.startsWith('FEED_FAILED'));
+  assert(l && l.includes('bad') && l.includes(bad.url) && l.includes('https://bad-fb.test/f') && l.includes('ETIMEDOUT'));
+});
+await t('fetch fallback: feeds without fallbacks unchanged (failure logged, success primary)', async () => {
+  const a = mkFeed('a'), b = mkFeed('b');
+  const { out, calls, logs } = await runFetch([a, b], { [a.url]: PR_DOC(1) });
+  assert.deepEqual(calls.sort(), [a.url, b.url].sort());
+  assert.equal(out.length, 1);
+  assert.equal(out[0].json.feed_used_fallback, false);
+  assert(logs.some((x) => x.startsWith('FEED_FAILED b')));
+});
+await t('fetch fallback: non-https fallback ignored; fallback metadata not in insert row', async () => {
+  const f = mkFeed('a', { fallback_urls: ['http://insecure.test/f'] });
+  const { out, calls } = await runFetch([f], {});
+  assert.deepEqual(calls, [f.url]);
+  assert.equal(out.length, 0);
+  const g = mkFeed('g');
+  const p = await runFetch([g], { [g.url]: PR_DOC(1) });
+  const ag = await runCode(codeOf(P1, 'Apply Gate'), {
+    input: [{ json: { results: { is_substantive_news: { value: 0.9 }, in_domain_universe: { value: 0.9 }, is_pure_pr_puff: { value: 0.1 }, content_format: { value: 'paper' } } }, pairedItem: 0 }],
+    nodes: { 'Build Gate Payload': [{ ...p.out[0].json, input_chars: 1 }] },
+  });
+  assert.equal(ag.out[0].json.feed_used_fallback, false);
+  assert(!('feed_url_used' in ag.out[0].json.row) && !('feed_used_fallback' in ag.out[0].json.row));
 });
 
 // ---- Jev adapter parity with evals
