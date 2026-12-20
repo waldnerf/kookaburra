@@ -11,7 +11,7 @@ English-only AI & tech news. Small beta (10–100 users). Zero-cost stack. Andro
 | DB/Auth | Supabase Free (Postgres + JSONB + Magic Link/OAuth + RLS) | All ranking and swipe-learning math lives in Postgres RPCs (<50ms). **Never route swipe events through n8n.** |
 | Orchestration | Self-hosted n8n on Hostinger VPS (Docker) | Pipelines decoupled only via `articles.status`. Pipeline 2 batches of 10–15 rows (reverse-proxy 502 timeouts). |
 | CD | Git is the source of truth: `n8n/workflows/*.json` | GitHub `push` to `main` → `n8n_git_deployer` webhook → upsert + activate via `http://localhost:5678/api/v1/workflows`. |
-| LLM | TypeSafe Jev **`jev-1.14.0`** | Always pinned. Never `jev-latest`. |
+| LLM | OpenRouter Decisions API, **`perplexity/pplx-decider-v1.3:free`** | Always a pinned id, never a `~latest` alias. Override with env `DECISION_MODEL`. |
 
 ## Status machine
 
@@ -41,11 +41,12 @@ Identical in `CLAUDE.md`, `n8n/`, `supabase/`, `src/`, `evals/`. Never rename, a
 
 Content formats (`articles.content_format`): `breaking_news`, `deep_analysis`, `paper`, `opinion`. (`noise` is rejected at the gate and never stored.)
 
-## Jev contract
+## Decision model contract
 
-- Endpoint: `POST https://api.typesafe.ai/v1/systemone`. Model: `jev-1.14.0` (pin it in every payload). Pricing: $0.042 / 1M input tokens, $0 output.
-- Primitives used: `noul` (0–1 confidence boolean), `choice` (enumerated), `score` (0–3 ordinal + confidence).
-- The primitive payload shapes are owner-specified; **verify against a live call in the Step 4 smoke test and fix this section if the API differs.**
+- Endpoint: `POST https://openrouter.ai/api/v1/decisions`, `Authorization: Bearer $OPENROUTER_API_KEY`. Body: `{model, state, questions}`; response: `answers.<name>`.
+- Question types used: `noul` (answer `noul`, 0–1), `choice` (`criteria` object, answer `choice`), `score` (`criteria` array of 4 levels, answer `score` 0–3 and optional `confidence`; fallback = highest of `probabilities`).
+- Free-tier limits: 20 requests/min; 50/day, or 1,000/day after buying $10 of credits. So: one request per article per pipeline, 6s between requests, max 20 new articles per Pipeline 1 run, rejects remembered 14 days.
+- Payload shapes follow OpenRouter's docs but are not yet verified live: run `node evals/run_eval.mjs --probe`, then check thresholds against the eval.
 
 **Pipeline 1 gate** (input: `title` + `lead`). Article survives only if ALL hold:
 
@@ -56,12 +57,12 @@ Content formats (`articles.content_format`): `breaking_news`, `deep_analysis`, `
 | `is_pure_pr_puff` | `noul` | ≤ 0.65 |
 | `content_format` | `choice` (`breaking_news`,`deep_analysis`,`paper`,`opinion`,`noise`) | ≠ `noise` |
 
-**Pipeline 2 scoring** (input: `title` + `full_body` truncated to 7,000 chars). One `score` call per topic, all 15 in parallel: `0` Unrelated, `1` Tangential, `2` Secondary theme, `3` Core subject.
+**Pipeline 2 scoring** (input: `title` + `full_body` truncated to 7,000 chars). One request per article with 15 `score` questions, one per topic: `0` Unrelated, `1` Tangential, `2` Secondary theme, `3` Core subject.
 `weight = score / 3.0`. Drop if `confidence < 0.45` or `weight < 0.25`. Store the sparse JSONB `{topic_key: weight}` in `articles.topic_weights`, set `status='ready'`.
 
 ## Ingest rules
 
-- Dedup key: `articles.url_hash = sha256(canonical_url)` (hex, 64 chars). Check Supabase before calling Jev.
+- Dedup key: `articles.url_hash = sha256(canonical_url)` (hex, 64 chars). Check Supabase before calling the model.
 - Feeds (top 15 items each): Hugging Face Daily Papers (sole research source; arXiv dropped), OpenAI, Anthropic, DeepMind, Hacker News, TechCrunch AI, VentureBeat AI, Ars Technica AI, The Verge AI, Wired AI, MIT Technology Review AI, Simon Willison, Import AI.
 - 3-tier scraping waterfall (cheapest first): (1) RSS `<content:encoded>` stripped locally if > 1,200 chars; (2) HTTP GET + Readability/DOM extraction in an n8n Code node; (3) `GET https://r.jina.ai/<canonical_url>` only if tier 2 yields < 500 chars. Truncate `full_body` to 7,000 chars.
 - Workflow cadence: A every 15 min; B every 5 min, batch of 15 ordered by `published_at desc`.
@@ -92,7 +93,7 @@ Gestures: double-tap = Like (heart burst + `navigator.vibrate(30)`); swipe right
 
 Vendored from [zhsama/claude-sub-agent](https://github.com/zhsama/claude-sub-agent) @ `ff1f025` (prompts reviewed; Markdown only): 8 `spec-*` agents in `.claude/agents/` and `/agent-workflow` in `.claude/commands/`.
 Use for new features: `spec-analyst` → `spec-architect` → `spec-planner` → `spec-developer` → `spec-reviewer`/`spec-tester` → `spec-validator`. Specs go in `.claude/specs/`.
-**This file overrides any stack suggestion from those agents** (Supabase RPC logic, n8n via `pipeline-worker`, fixed 15 topic keys, Jev pinned). Use `pipeline-worker` and `qa-tester` for n8n and verification; do not let `spec-developer` edit `n8n/workflows/`.
+**This file overrides any stack suggestion from those agents** (Supabase RPC logic, n8n via `pipeline-worker`, fixed 15 topic keys, decision model pinned). Use `pipeline-worker` and `qa-tester` for n8n and verification; do not let `spec-developer` edit `n8n/workflows/`.
 
 ## Repo layout
 
@@ -102,7 +103,7 @@ docs/PRD.md                product requirements (CLAUDE.md wins on constants)
 .claude/agents/            pipeline-worker.md, qa-tester.md
 supabase/migrations/       001_initial_schema_and_rpcs.sql
 n8n/workflows/             pipeline_1_ingest_gate.json, pipeline_2_topic_scorer.json, n8n_git_deployer.json
-evals/                     golden_articles.json, run_jev_eval.mjs
+evals/                     golden_articles.json, run_eval.mjs
 src/app/, src/components/swipe/, public/manifest.json, .env.example
 ```
 
@@ -111,4 +112,4 @@ src/app/, src/components/swipe/, public/manifest.json, .env.example
 - Execute in order; verify each layer before the next. Report failures with output, never skip a failing check.
 - Delegate n8n JSON + scraping code nodes to `pipeline-worker`; delegate verification to `qa-tester`.
 - Secrets only via env/n8n credentials; never commit keys. `.env.example` lists names only.
-- Commands: `npm run typecheck`, `npm run lint`, `npm run build`, `node evals/run_jev_eval.mjs`.
+- Commands: `npm run typecheck`, `npm run lint`, `npm run build`, `node evals/run_eval.mjs`.

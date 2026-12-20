@@ -1,9 +1,6 @@
-// Pipeline 2 / Build Score Payloads: one `score` call per (article, topic) = 15 per article. title + body (<=7000).
-// @@JEV_ADAPTER@@
-const out = [];
-for (const i of $input.all()) {
-  const a = i.json;
-  if (a.scrape_error) continue;
-  for (const topic of TOPIC_KEYS) out.push({ json: { id: a.id, topic, payload: buildScorePayload({ title: a.title, full_body: a.full_body }, topic) } });
-}
-return out;
+// Pipeline 2 / Build Score Payloads: one request per article (15 score questions). title + body (<=7000).
+// @@ADAPTER@@
+return $input.all().filter((i) => !i.json.scrape_error).map((i) => ({ json: {
+  id: i.json.id,
+  payload: buildScorePayload({ title: i.json.title, full_body: i.json.full_body }, $env.DECISION_MODEL || DECISION_MODEL),
+} }));

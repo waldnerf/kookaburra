@@ -1,21 +1,17 @@
 #!/usr/bin/env node
-// Jev eval harness: measures Pipeline 1 gate accuracy and Pipeline 2 topic scoring against hand-labelled data.
+// Decision-model eval: Pipeline 1 gate accuracy and Pipeline 2 topic scoring against hand-labelled data.
 //
-//   node evals/run_jev_eval.mjs --dry-run         # validate payloads, no network (CI-safe)
-//   JEV_API_KEY=... node evals/run_jev_eval.mjs   # live run
-//   options: --file evals/golden_articles.json --limit N --concurrency 4 --probe
-//
-// IMPORTANT: the request/response shapes in buildGatePayload/buildScorePayload and parse* are ASSUMED from
-// the owner's brief (CLAUDE.md "Jev contract"). Run with --probe once against the live API; if the shape is
-// wrong, fix ONLY the four functions marked ADAPTER below (n8n Code nodes must be updated to match).
+//   node evals/run_eval.mjs --dry-run                  # validate payloads, no network (CI-safe)
+//   OPENROUTER_API_KEY=... node evals/run_eval.mjs     # live run (2 requests per article)
+//   options: --file evals/golden_articles.json --limit N --concurrency 1 --probe
+//   DECISION_MODEL=... evaluates another decision model.
 
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-export const JEV_URL = 'https://api.typesafe.ai/v1/systemone';
-export const JEV_MODEL = 'jev-1.14.0'; // pinned. never jev-latest
-export const PRICE_PER_M_INPUT = 0.042; // USD, output is free
+export const DECISION_URL = 'https://openrouter.ai/api/v1/decisions';
+export const DECISION_MODEL = 'perplexity/pplx-decider-v1.3:free'; // pinned. never a ~latest alias
 
 export const TOPIC_KEYS = [
   'foundation_models', 'agentic_workflows', 'inference_systems', 'ai_coding_devex',
@@ -41,33 +37,38 @@ export const TOPIC_DESC = {
   scientific_ai: 'AI for biology, drug discovery, materials science, climate, mathematics.',
 };
 export const FORMATS = ['breaking_news', 'deep_analysis', 'paper', 'opinion', 'noise'];
+const FORMAT_DESC = {
+  breaking_news: 'A short report of something that just happened.',
+  deep_analysis: 'A long-form explanation or analysis.',
+  paper: 'A research paper or technical report.',
+  opinion: 'A commentary or personal viewpoint.',
+  noise: 'An ad, job post, event listing or other non-article.',
+};
 
 // Thresholds (CLAUDE.md)
 export const GATE = { substantive: 0.70, domain: 0.75, pr_puff_max: 0.65 };
 export const SCORE = { min_confidence: 0.45, min_weight: 0.25, body_max_chars: 7000 };
 
-// ---- ADAPTER 1/4: gate request ------------------------------------------------------------------
-export function buildGatePayload({ title, lead }) {
+export function buildGatePayload({ title, lead }, model = DECISION_MODEL) {
   return {
-    model: JEV_MODEL,
-    input: `TITLE: ${title}\nLEAD: ${lead ?? ''}`,
-    tasks: [
-      { name: 'is_substantive_news', primitive: 'noul', question: 'Is this a substantive news item or research result, not filler?' },
-      { name: 'in_domain_universe', primitive: 'noul', question: 'Is this about AI or closely related tech?' },
-      { name: 'is_pure_pr_puff', primitive: 'noul', question: 'Is this pure marketing/PR puff with no concrete news?' },
-      { name: 'content_format', primitive: 'choice', options: FORMATS, question: 'What is the content format?' },
-    ],
+    model,
+    state: `TITLE: ${title}\nLEAD: ${lead ?? ''}`,
+    questions: {
+      is_substantive_news: { type: 'noul', instructions: 'Is this a substantive news item or research result, not filler?' },
+      in_domain_universe: { type: 'noul', instructions: 'Is this about AI or closely related tech?' },
+      is_pure_pr_puff: { type: 'noul', instructions: 'Is this pure marketing/PR puff with no concrete news?' },
+      content_format: { type: 'choice', instructions: 'What is the content format?', criteria: FORMAT_DESC },
+    },
   };
 }
-// ---- ADAPTER 2/4: gate response -----------------------------------------------------------------
 export function parseGateResponse(json) {
-  const r = json?.results ?? json;
-  const noul = (k) => Number(r?.[k]?.value ?? r?.[k]?.confidence ?? r?.[k]);
+  const a = json?.answers;
+  const noul = (k) => Number(a?.[k]?.noul ?? NaN);
   const out = {
     is_substantive_news: noul('is_substantive_news'),
     in_domain_universe: noul('in_domain_universe'),
     is_pure_pr_puff: noul('is_pure_pr_puff'),
-    content_format: r?.content_format?.value ?? r?.content_format?.choice ?? r?.content_format,
+    content_format: a?.content_format?.choice,
   };
   if ([out.is_substantive_news, out.in_domain_universe, out.is_pure_pr_puff].some(Number.isNaN) || !FORMATS.includes(out.content_format)) {
     throw new Error('unrecognised gate response shape: ' + JSON.stringify(json).slice(0, 400));
@@ -78,27 +79,29 @@ export function gateDecision(g) {
   return g.is_substantive_news >= GATE.substantive && g.in_domain_universe >= GATE.domain &&
          g.is_pure_pr_puff <= GATE.pr_puff_max && g.content_format !== 'noise';
 }
-
-// ---- ADAPTER 3/4: topic score request (one call per topic; 15 run in parallel) -------------------
-export function buildScorePayload({ title, full_body }, topic) {
+// One request per article: all 15 topics are questions on the same state.
+export function buildScorePayload({ title, full_body }, model = DECISION_MODEL) {
   const body = String(full_body ?? '').slice(0, SCORE.body_max_chars);
   return {
-    model: JEV_MODEL,
-    input: `TITLE: ${title}\n\n${body}`,
-    tasks: [{
-      name: topic, primitive: 'score', min: 0, max: 3,
-      rubric: { 0: 'Unrelated', 1: 'Tangential', 2: 'Secondary theme', 3: 'Core subject' },
-      question: `How central is this topic to the article? Topic "${topic}": ${TOPIC_DESC[topic]}`,
-    }],
+    model,
+    state: `TITLE: ${title}\n\n${body}`,
+    questions: Object.fromEntries(TOPIC_KEYS.map((topic) => [topic, {
+      type: 'score',
+      instructions: `How central is this topic to the article? Topic "${topic}": ${TOPIC_DESC[topic]}`,
+      criteria: ['Unrelated', 'Tangential', 'Secondary theme', 'Core subject'],
+    }])),
   };
 }
-// ---- ADAPTER 4/4: topic score response -----------------------------------------------------------
-export function parseScoreResponse(json, topic) {
-  const r = (json?.results ?? json)?.[topic] ?? json?.results ?? json;
-  const score = Number(r?.value ?? r?.score);
-  const confidence = Number(r?.confidence);
-  if (Number.isNaN(score) || Number.isNaN(confidence)) throw new Error('unrecognised score response shape: ' + JSON.stringify(json).slice(0, 400));
-  return { score, confidence };
+// Returns { topic: { score 0..3, confidence } }. `confidence` is optional in the API: fall back to the top probability.
+export function parseScoreResponse(json) {
+  return Object.fromEntries(TOPIC_KEYS.map((topic) => {
+    const a = json?.answers?.[topic];
+    const score = Number(a?.score ?? NaN);
+    const probs = Object.values(a?.probabilities ?? {}).map(Number);
+    const confidence = Number(a?.confidence ?? (probs.length ? Math.max(...probs) : NaN));
+    if (Number.isNaN(score) || Number.isNaN(confidence)) throw new Error(`unrecognised score response for ${topic}: ` + JSON.stringify(a ?? json).slice(0, 300));
+    return [topic, { score, confidence }];
+  }));
 }
 // Pipeline 2 rule: normalise, drop low-confidence / low-weight, keep sparse map.
 export function sparseWeights(perTopic) {
@@ -111,19 +114,18 @@ export function sparseWeights(perTopic) {
   return out;
 }
 
-async function callJev(payload, key) {
+async function decide(payload, key) {
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(JEV_URL, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(payload) });
+    const res = await fetch(DECISION_URL, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(payload) });
     if (res.ok) return res.json();
-    if ((res.status === 429 || res.status >= 500) && attempt < 3) { await new Promise(r => setTimeout(r, 500 * 2 ** attempt)); continue; }
-    throw new Error(`Jev HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) { await new Promise(r => setTimeout(r, 5000 * 2 ** attempt)); continue; }
+    throw new Error(`OpenRouter HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   }
 }
 const approxTokens = (p) => Math.ceil(JSON.stringify(p).length / 4);
 
 function validatePayload(p, where) {
-  if (p.model !== JEV_MODEL) throw new Error(`${where}: model must be ${JEV_MODEL}, got ${p.model}`);
-  if (/latest/i.test(JSON.stringify(p))) throw new Error(`${where}: payload mentions "latest"`);
+  if (!p.model || /latest/i.test(p.model)) throw new Error(`${where}: model must be pinned, got ${p.model}`);
 }
 
 async function pool(items, n, fn) {
@@ -139,32 +141,30 @@ export async function main(argv = process.argv.slice(2)) {
   const file = opt('--file', path.join(here, 'golden_articles.json'));
   const golden = JSON.parse(await readFile(file, 'utf8'));
   let items = golden.items.slice(0, Number(opt('--limit', golden.items.length)));
-  const key = process.env.JEV_API_KEY;
+  const key = process.env.OPENROUTER_API_KEY;
+  const model = process.env.DECISION_MODEL || DECISION_MODEL;
   const dry = flag('--dry-run') || !key;
-  if (golden.model !== JEV_MODEL) throw new Error(`golden file model ${golden.model} != ${JEV_MODEL}`);
   for (const it of items) for (const k of Object.keys(it.topics ?? {})) if (!TOPIC_KEYS.includes(k)) throw new Error(`${it.id}: unknown topic key ${k}`);
 
-  // Payload validation + cost estimate (always)
+  // Payload validation + size estimate (always)
   let tokens = 0;
   for (const it of items) {
-    const g = buildGatePayload(it); validatePayload(g, it.id + ':gate'); tokens += approxTokens(g);
-    for (const t of TOPIC_KEYS) { const s = buildScorePayload(it, t); validatePayload(s, `${it.id}:${t}`); tokens += approxTokens(s); }
+    for (const [name, p] of [['gate', buildGatePayload(it, model)], ['score', buildScorePayload(it, model)]]) { validatePayload(p, `${it.id}:${name}`); tokens += approxTokens(p); }
   }
-  const cost = (tokens / 1e6) * PRICE_PER_M_INPUT;
-  console.log(`items=${items.length} calls=${items.length * 16} ~input_tokens=${tokens} ~cost=$${cost.toFixed(4)} model=${JEV_MODEL}`);
-  if (dry) { console.log(flag('--dry-run') ? 'dry-run OK (payloads valid, no network)' : 'no JEV_API_KEY: dry-run only'); return { dry: true, tokens, cost }; }
+  console.log(`items=${items.length} requests=${items.length * 2} ~input_tokens=${tokens} model=${model}`);
+  if (dry) { console.log(flag('--dry-run') ? 'dry-run OK (payloads valid, no network)' : 'no OPENROUTER_API_KEY: dry-run only'); return { dry: true, tokens }; }
 
-  if (flag('--probe')) { // print one raw response of each kind so the adapters can be verified
+  if (flag('--probe')) { // print one raw response of each kind so the parsers can be verified
     const it = items[0];
-    console.log('GATE RAW:', JSON.stringify(await callJev(buildGatePayload(it), key), null, 2));
-    console.log('SCORE RAW:', JSON.stringify(await callJev(buildScorePayload(it, TOPIC_KEYS[0]), key), null, 2));
+    console.log('GATE RAW:', JSON.stringify(await decide(buildGatePayload(it, model), key), null, 2));
+    console.log('SCORE RAW:', JSON.stringify(await decide(buildScorePayload(it, model), key), null, 2));
     return { probe: true };
   }
 
-  const conc = Number(opt('--concurrency', 4));
+  const conc = Number(opt('--concurrency', 1));
   const res = await pool(items, conc, async (it) => {
-    const gate = parseGateResponse(await callJev(buildGatePayload(it), key));
-    const scores = Object.fromEntries(await Promise.all(TOPIC_KEYS.map(async (t) => [t, parseScoreResponse(await callJev(buildScorePayload(it, t), key), t)])));
+    const gate = parseGateResponse(await decide(buildGatePayload(it, model), key));
+    const scores = parseScoreResponse(await decide(buildScorePayload(it, model), key));
     return { it, gate, pass: gateDecision(gate), weights: sparseWeights(scores), scores };
   });
 

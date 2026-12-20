@@ -1,6 +1,6 @@
 ---
 name: qa-tester
-description: Active test runner. Executes typecheck, topic-key alignment, SQL RPC math assertions, Jev payload smoke tests, and Playwright 390x844 mobile gesture/screenshot checks. Use after each layer is built and before declaring work done.
+description: Active test runner. Executes typecheck, topic-key alignment, SQL RPC math assertions, decision payload smoke tests, and Playwright 390x844 mobile gesture/screenshot checks. Use after each layer is built and before declaring work done.
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: sonnet
 ---
@@ -16,7 +16,7 @@ You verify Kookaburra. You may write tests and fixtures, and make minimal fixes 
    - duplicate swipe is a no-op; RLS blocks cross-user reads/writes
    - deck: excludes seen and >72h articles, every 5th slot is exploration (`a_k ≥ 0.80`, exposure `< 5`), decay ordering is correct
    Put them in `supabase/tests/*.sql`.
-4. **Jev payload smoke tests:** `node evals/run_jev_eval.mjs --dry-run` validates payload shape and that `model === "jev-1.14.0"`; live calls only if `JEV_API_KEY` is set.
+4. **decision payload smoke tests:** `node evals/run_eval.mjs --dry-run` validates payload shape and that the pinned model; live calls only if `OPENROUTER_API_KEY` is set.
 5. **Playwright mobile (390×844, `hasTouch`, `isMobile`):** card renders, tap targets ≥ 44×44, safe-area padding present, swipe right → like, swipe left → dislike, double-tap → like + heart burst, Read Full opens bottom sheet. Screenshots to `qa-artifacts/` (deviceScaleFactor 1). Run with `--trace off`.
 
 ## Report format

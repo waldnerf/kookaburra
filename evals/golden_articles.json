@@ -1,7 +1,7 @@
 {
   "_readme": "TEMPLATE. Replace the sample items with 40-100 real articles you have hand-labelled. Remove \"_template\": true from each item you replace. Labels: gate.expect_pass = should survive Pipeline 1; gate.content_format = one of breaking_news|deep_analysis|paper|opinion|noise; topics = sparse map of topic_key -> 0..3 (0 Unrelated, 1 Tangential, 2 Secondary theme, 3 Core subject); omitted topic = 0. For gate=false items, topics may be omitted.",
   "version": 1,
-  "model": "jev-1.14.0",
+  "model": "perplexity/pplx-decider-v1.3:free",
   "items": [
     {
       "_template": true,

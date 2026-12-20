@@ -1,6 +1,6 @@
 # Kookaburra n8n layer
 
-Workflows in `workflows/` are generated from Code-node sources in `code/` by `node n8n/build_workflows.mjs` (shared Jev adapter `code/_jev_adapter.js` mirrors `evals/run_jev_eval.mjs`; fix adapters there first, then rebuild). Commit the regenerated JSON.
+Workflows in `workflows/` are generated from Code-node sources in `code/` by `node n8n/build_workflows.mjs` (shared adapter `code/_decision_adapter.js` mirrors `evals/run_eval.mjs`; fix adapters there first, then rebuild). Commit the regenerated JSON.
 
 ## n8n environment (container env)
 
@@ -8,7 +8,8 @@ Workflows in `workflows/` are generated from Code-node sources in `code/` by `no
 |---|---|
 | `SUPABASE_URL` | e.g. `https://<ref>.supabase.co` |
 | `SUPABASE_SERVICE_ROLE_KEY` | service role (Pipelines 1, 2 only) |
-| `JEV_API_KEY` | Jev bearer key |
+| `OPENROUTER_API_KEY` | OpenRouter key (Pipelines 1, 2) |
+| `DECISION_MODEL` | optional; overrides `perplexity/pplx-decider-v1.3:free` |
 | `GITHUB_WEBHOOK_SECRET` | HMAC secret shared with the GitHub webhook |
 | `N8N_API_KEY` | n8n public API key (Settings > n8n API) used by the deployer |
 | `GITHUB_TOKEN` | optional; read-only token if the repo is private |
@@ -28,8 +29,8 @@ No external npm packages are needed (`NODE_FUNCTION_ALLOW_EXTERNAL` can stay emp
 
 ## Behaviour notes
 
-- Pipeline 1 (15 min): 13 feeds (fetched inside the `Parse Feeds` Code node, 15s timeout, 4 concurrent) -> top 15 each -> canonical URL (https, lowercase host, no fragment, no `utm_*`/fbclid/gclid/mc_*, no trailing slash) -> sha256 -> existing-hash check against Supabase (no Jev for known hashes) -> Jev gate (<=5 concurrent) -> insert `pending_scoring` with `Prefer: resolution=ignore-duplicates`. Jev failure = not inserted, retried next run. Run stats (`GATE_STATS`, `DEDUPE`, `FEED_*`) go to the Code-node console log; `_run_stats` is attached to the first inserted item.
-- Pipeline 2 (5 min): `claim_pending_articles` (limit 15) -> scrape waterfall (tier 1 >1,200 chars, tier 2 HTTP + readability-lite, tier 3 `r.jina.ai` only if tier 2 < 500) -> 15 `score` calls per article (15 concurrent per batch) -> PATCH `full_body`, `scrape_tier`, `topic_weights`, `status='ready'`, `scored_at`. Failures: row stays `pending_scoring` (lease expires after 10 min) until `scoring_attempts >= 3`, then `failed` + `failed_reason`. Empty weights => `ready` with `{}`. If tier 2 finds an `og:image` and the row has none, `image_url` is set.
+- Pipeline 1 (15 min): 13 feeds (fetched inside the `Parse Feeds` Code node, 15s timeout, 4 concurrent) -> top 15 each -> canonical URL (https, lowercase host, no fragment, no `utm_*`/fbclid/gclid/mc_*, no trailing slash) -> sha256 -> existing-hash check against Supabase (no model call for known hashes) -> skip remembered rejects, newest 20 -> gate (1 request per article, 6s apart) -> insert `pending_scoring` with `Prefer: resolution=ignore-duplicates`. Model failure = not inserted, retried next run. Run stats (`GATE_STATS`, `DEDUPE`, `FEED_*`) go to the Code-node console log; `_run_stats` is attached to the first inserted item.
+- Pipeline 2 (5 min): `claim_pending_articles` (limit 15) -> scrape waterfall (tier 1 >1,200 chars, tier 2 HTTP + readability-lite, tier 3 `r.jina.ai` only if tier 2 < 500) -> 1 request per article with 15 `score` questions, 6s apart -> PATCH `full_body`, `scrape_tier`, `topic_weights`, `status='ready'`, `scored_at`. Failures: row stays `pending_scoring` (lease expires after 10 min) until `scoring_attempts >= 3`, then `failed` + `failed_reason`. Empty weights => `ready` with `{}`. If tier 2 finds an `og:image` and the row has none, `image_url` is set.
 
 ## Feed fallbacks
 
@@ -45,8 +46,8 @@ None were verified over the network at build time. Higher confidence: TechCrunch
 
 ```
 node n8n/build_workflows.mjs      # regenerate JSON
-node n8n/tests/static_checks.mjs  # JSON parse, node --check on all Code nodes, no jev-latest, pinned model
+node n8n/tests/static_checks.mjs  # JSON parse, node --check on all Code nodes, pinned model
 node n8n/tests/run_tests.mjs      # stubbed unit runs of the Code-node logic (needs Node 18+)
 ```
 
-The Jev request/response shapes are the assumed adapters from `evals/`; confirm with `node evals/run_jev_eval.mjs --probe` and update both places.
+Request/response shapes follow the OpenRouter Decisions API docs but are unverified: run `OPENROUTER_API_KEY=... node evals/run_eval.mjs --probe`.

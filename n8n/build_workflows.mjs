@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const adapter = readFileSync(path.join(here, 'code/_jev_adapter.js'), 'utf8').trimEnd();
-const code = (f) => readFileSync(path.join(here, 'code', f), 'utf8').trimEnd().replace('// @@JEV_ADAPTER@@', adapter);
+const adapter = readFileSync(path.join(here, 'code/_decision_adapter.js'), 'utf8').trimEnd();
+const code = (f) => readFileSync(path.join(here, 'code', f), 'utf8').trimEnd().replace('// @@ADAPTER@@', adapter);
 
 let n = 0;
 const nid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
@@ -19,15 +19,17 @@ const sbHeaders = (extra = []) => ({ parameters: [
   ...extra,
 ] });
 const http = (name, pos, p, extra = {}) => node(name, 'n8n-nodes-base.httpRequest', 4.2, pos, { authentication: 'none', ...p }, extra);
-const jevCall = (name, pos, batchSize) => http(name, pos, {
-  method: 'POST', url: 'https://api.typesafe.ai/v1/systemone',
+// One request every 6s keeps both pipelines together under the free tier's 20 requests/minute.
+// No in-node retry (it would spend quota): failures are picked up on the next run.
+const decisionCall = (name, pos) => http(name, pos, {
+  method: 'POST', url: 'https://openrouter.ai/api/v1/decisions',
   sendHeaders: true, headerParameters: { parameters: [
-    { name: 'Authorization', value: '=Bearer {{ $env.JEV_API_KEY }}' },
+    { name: 'Authorization', value: '=Bearer {{ $env.OPENROUTER_API_KEY }}' },
     { name: 'Content-Type', value: 'application/json' },
   ] },
   sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify($json.payload) }}',
-  options: { timeout: 60000, batching: { batch: { batchSize, batchInterval: 0 } } },
-}, { retryOnFail: true, maxTries: 3, waitBetweenTries: 2000, onError: 'continueRegularOutput' });
+  options: { timeout: 60000, batching: { batch: { batchSize: 1, batchInterval: 6000 } } },
+}, { onError: 'continueRegularOutput' });
 const chain = (...names) => Object.fromEntries(names.slice(0, -1).map((a, i) => [a, { main: [[{ node: names[i + 1], type: 'main', index: 0 }]] }]));
 const wf = (name, nodes, connections, settings = {}) => ({ name, nodes, connections, settings: { executionOrder: 'v1', ...settings } });
 const write = (file, obj) => writeFileSync(path.join(here, 'workflows', file), JSON.stringify(obj, null, 2) + '\n');
@@ -45,7 +47,7 @@ const write = (file, obj) => writeFileSync(path.join(here, 'workflows', file), J
     }, { alwaysOutputData: true, retryOnFail: true, maxTries: 3, waitBetweenTries: 2000 }),
     codeNode('Filter New', 'p1_filter_new.js', [1320, 0]),
     codeNode('Build Gate Payload', 'p1_build_gate.js', [1540, 0]),
-    jevCall('Jev Gate', [1760, 0], 5),
+    decisionCall('Decision Gate', [1760, 0]),
     codeNode('Apply Gate', 'p1_apply_gate.js', [1980, 0]),
     http('Insert Article', [2200, 0], {
       method: 'POST', url: '={{ $env.SUPABASE_URL }}/rest/v1/articles?on_conflict=url_hash',
@@ -69,7 +71,7 @@ const write = (file, obj) => writeFileSync(path.join(here, 'workflows', file), J
     }, { alwaysOutputData: true, retryOnFail: true, maxTries: 3, waitBetweenTries: 2000 }),
     codeNode('Scrape Waterfall', 'p2_scrape.js', [440, 0]),
     codeNode('Build Score Payloads', 'p2_build_scores.js', [660, -100]),
-    jevCall('Jev Score', [880, -100], 15),
+    decisionCall('Decision Score', [880, -100]),
     codeNode('Aggregate Scores', 'p2_aggregate.js', [1100, -100]),
     codeNode('Collect Scrape Failures', 'p2_collect_failures.js', [660, 120]),
     http('Patch Article', [1320, 0], {
@@ -84,8 +86,8 @@ const write = (file, obj) => writeFileSync(path.join(here, 'workflows', file), J
     'Every 5 Minutes': c('Claim Batch'),
     'Claim Batch': c('Scrape Waterfall'),
     'Scrape Waterfall': { main: [[{ node: 'Build Score Payloads', type: 'main', index: 0 }, { node: 'Collect Scrape Failures', type: 'main', index: 0 }]] },
-    'Build Score Payloads': c('Jev Score'),
-    'Jev Score': c('Aggregate Scores'),
+    'Build Score Payloads': c('Decision Score'),
+    'Decision Score': c('Aggregate Scores'),
     'Aggregate Scores': c('Patch Article'),
     'Collect Scrape Failures': c('Patch Article'),
   };

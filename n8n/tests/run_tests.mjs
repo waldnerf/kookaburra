@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import * as ev from '../../evals/run_jev_eval.mjs';
+import * as ev from '../../evals/run_eval.mjs';
 import { runCode, codeOf, loadWorkflow } from './harness.mjs';
 
 const P1 = 'pipeline_1_ingest_gate.json', P2 = 'pipeline_2_topic_scorer.json', P3 = 'n8n_git_deployer.json';
@@ -117,43 +117,54 @@ await t('fetch fallback: non-https fallback ignored; fallback metadata not in in
   const g = mkFeed('g');
   const p = await runFetch([g], { [g.url]: PR_DOC(1) });
   const ag = await runCode(codeOf(P1, 'Apply Gate'), {
-    input: [{ json: { results: { is_substantive_news: { value: 0.9 }, in_domain_universe: { value: 0.9 }, is_pure_pr_puff: { value: 0.1 }, content_format: { value: 'paper' } } }, pairedItem: 0 }],
-    nodes: { 'Build Gate Payload': [{ ...p.out[0].json, input_chars: 1 }] },
+    input: [{ json: { answers: { is_substantive_news: { noul: 0.9 }, in_domain_universe: { noul: 0.9 }, is_pure_pr_puff: { noul: 0.1 }, content_format: { choice: 'paper' } } }, pairedItem: 0 }],
+    nodes: { 'Build Gate Payload': [{ ...p.out[0].json, input_chars: 1, payload: { model: ev.DECISION_MODEL } }] },
   });
   assert.equal(ag.out[0].json.feed_used_fallback, false);
   assert(!('feed_url_used' in ag.out[0].json.row) && !('feed_used_fallback' in ag.out[0].json.row));
 });
 
-// ---- Jev adapter parity with evals
-await t('gate/score adapter parity with evals/run_jev_eval.mjs', async () => {
+// ---- Decision adapter parity with evals
+await t('gate/score adapter parity with evals/run_eval.mjs', async () => {
   const a = { title: 'T', lead: 'L' };
   const bg = await runCode(codeOf(P1, 'Build Gate Payload'), { input: [{ row: a }] });
   assert.deepEqual(bg.out[0].json.payload, ev.buildGatePayload(a));
-  assert.equal(bg.out[0].json.payload.model, 'jev-1.14.0');
-  const bs = await runCode(codeOf(P2, 'Build Score Payloads'), { input: [{ id: 'a1', title: 'T', full_body: 'x'.repeat(9000) }] });
-  assert.equal(bs.out.length, 15);
-  assert.deepEqual(bs.out.map((o) => o.json.topic), ev.TOPIC_KEYS);
-  bs.out.forEach((o) => assert.deepEqual(o.json.payload, ev.buildScorePayload({ title: 'T', full_body: 'x'.repeat(9000) }, o.json.topic)));
-  assert(bs.out[0].json.payload.input.length < 7100);
+  assert.equal(bg.out[0].json.payload.model, ev.DECISION_MODEL);
+  const art = { id: 'a1', title: 'T', full_body: 'x'.repeat(9000) };
+  const bs = await runCode(codeOf(P2, 'Build Score Payloads'), { input: [art] });
+  assert.equal(bs.out.length, 1);
+  assert.deepEqual(bs.out[0].json.payload, ev.buildScorePayload(art));
+  assert.deepEqual(Object.keys(bs.out[0].json.payload.questions), ev.TOPIC_KEYS);
+  assert(bs.out[0].json.payload.state.length < 7100);
+  const over = await runCode(codeOf(P2, 'Build Score Payloads'), { input: [art], env: { DECISION_MODEL: 'x/y' } });
+  assert.equal(over.out[0].json.payload.model, 'x/y');
 });
 
 await t('apply gate: thresholds incl. boundaries, jev failure dropped', async () => {
-  const mk = (s, d, p, f) => ({ json: { results: { is_substantive_news: { value: s }, in_domain_universe: { value: d }, is_pure_pr_puff: { value: p }, content_format: { value: f } } } });
-  const src = [0, 1, 2, 3, 4, 5].map((i) => ({ json: { feed_id: 'f', input_chars: 10, row: { url: 'u' + i, title: 't' } } }));
+  const mk = (s, d, p, f) => ({ json: { answers: { is_substantive_news: { noul: s }, in_domain_universe: { noul: d }, is_pure_pr_puff: { noul: p }, content_format: { choice: f } } } });
+  const src = [0, 1, 2, 3, 4, 5].map((i) => ({ json: { feed_id: 'f', input_chars: 10, row: { url: 'u' + i, url_hash: 'h' + i, title: 't' }, payload: { model: ev.DECISION_MODEL } } }));
   const input = [
     { ...mk(0.70, 0.75, 0.65, 'paper'), pairedItem: 0 },        // exact boundary: pass
     { ...mk(0.69, 0.9, 0.1, 'paper'), pairedItem: 1 },          // substantive below
     { ...mk(0.9, 0.74, 0.1, 'paper'), pairedItem: 2 },          // domain below
     { ...mk(0.9, 0.9, 0.66, 'paper'), pairedItem: 3 },          // puff above
     { ...mk(0.9, 0.9, 0.1, 'noise'), pairedItem: 4 },           // noise
-    { json: { error: 'HTTP 500' }, pairedItem: 5 },             // jev error
+    { json: { error: 'HTTP 500' }, pairedItem: 5 },             // model error
   ];
   const { out } = await runCode(codeOf(P1, 'Apply Gate'), { input, nodes: { 'Build Gate Payload': src.map((s) => s.json) } });
   assert.equal(out.length, 1);
   assert.equal(out[0].json.row.url, 'u0');
   assert.equal(out[0].json.row.content_format, 'paper');
-  assert.equal(out[0].json.row.jev_gate.model, 'jev-1.14.0');
+  assert.equal(out[0].json.row.gate_result.model, ev.DECISION_MODEL);
   assert.equal(out[0].json._run_stats.total_input_chars, 60);
+});
+
+await t('filter new: skips remembered rejects, caps at 20 newest', async () => {
+  const items = Array.from({ length: 30 }, (_, i) => ({ row: { url_hash: 'h' + i, published_at: new Date(1e12 + i * 1000).toISOString() } }));
+  const js = 'const $getWorkflowStaticData = () => ({ rejected: { h29: 1 } });\n' + codeOf(P1, 'Filter New');
+  const { out } = await runCode(js, { input: [{}], nodes: { 'Parse Feeds': items } });
+  assert.equal(out.length, 20);
+  assert.equal(out[0].json.row.url_hash, 'h28');
 });
 
 await t('dedupe: chunk + filter new', async () => {
@@ -161,7 +172,7 @@ await t('dedupe: chunk + filter new', async () => {
   const ch = await runCode(codeOf(P1, 'Chunk Hashes'), { input: items.map((i) => i.json) });
   assert.deepEqual(ch.out.map((o) => o.json.hash_list.split(',').length), [40, 40, 5]);
   const fn = await runCode(codeOf(P1, 'Filter New'), { input: [{ url_hash: items[3].json.row.url_hash }, {}], nodes: { 'Parse Feeds': items.map((i) => i.json) } });
-  assert.equal(fn.out.length, 84);
+  assert.equal(fn.out.length, 20);
 });
 
 // ---- Pipeline 2 scrape waterfall
@@ -214,18 +225,15 @@ await t('aggregate: sparseWeights drop rules, empty => ready {}, partial failure
     { id: 'a2', title: 't', full_body: 'b', scrape_tier: 1, scoring_attempts: 1 },
     { id: 'a3', title: 't', full_body: 'b', scrape_tier: 1, scoring_attempts: 3 },
   ];
-  const src = [], input = [];
-  const resp = (id, k, score, confidence) => ({ json: { results: { [k]: { value: score, confidence } } } });
-  for (const a of arts) for (const k of keys) src.push({ id: a.id, topic: k });
-  let idx = 0;
   const perTopic1 = { foundation_models: [3, 0.9], agentic_workflows: [2, 0.9], inference_systems: [1, 0.99], ai_coding_devex: [3, 0.44], chips_compute_infra: [2, 0.45] };
-  for (const a of arts) for (const k of keys) {
-    let r;
-    if (a.id === 'a1') { const [s, c] = perTopic1[k] || [0, 0.9]; r = resp(a.id, k, s, c); }
-    else if (a.id === 'a2') r = resp(a.id, k, 0, 0.9);
-    else r = k === 'scientific_ai' ? { json: { error: 'x' } } : resp(a.id, k, 3, 0.9);
-    input.push({ ...r, pairedItem: idx++ });
-  }
+  const answers = (f) => ({ answers: Object.fromEntries(keys.map((k) => { const [score, confidence] = f(k); return [k, { score, confidence }]; })) });
+  const src = arts.map((a) => ({ id: a.id }));
+  const partial = answers(() => [3, 0.9]); delete partial.answers.scientific_ai;
+  const input = [
+    { json: answers((k) => perTopic1[k] || [0, 0.9]), pairedItem: 0 },
+    { json: answers(() => [0, 0.9]), pairedItem: 1 },
+    { json: partial, pairedItem: 2 },
+  ];
   const { out } = await runCode(codeOf(P2, 'Aggregate Scores'), { input, nodes: { 'Scrape Waterfall': arts, 'Build Score Payloads': src } });
   const by = Object.fromEntries(out.map((o) => [o.json.id, o.json.patch]));
   assert.deepEqual(by.a1.topic_weights, { foundation_models: 1, agentic_workflows: 0.6667, inference_systems: 0.3333, chips_compute_infra: 0.6667 });
@@ -233,6 +241,8 @@ await t('aggregate: sparseWeights drop rules, empty => ready {}, partial failure
   assert.equal(by.a1.status, 'ready'); assert(by.a1.scored_at); assert.equal(by.a1.scrape_tier, 2);
   assert.deepEqual(by.a2.topic_weights, {}); assert.equal(by.a2.status, 'ready'); // OQ-10
   assert.equal(by.a3.status, 'failed'); assert(by.a3.failed_reason); assert.equal(by.a3.topic_weights, undefined);
+  const limited = await runCode(codeOf(P2, 'Aggregate Scores'), { input: [{ json: { error: { message: '429 rate limit' } }, pairedItem: 0 }], nodes: { 'Scrape Waterfall': [arts[2]], 'Build Score Payloads': [src[2]] } });
+  assert.equal(limited.out[0].json.patch.status, undefined);
 });
 
 // ---- Deployer
@@ -290,7 +300,7 @@ await t('workflow json: required keys, no forbidden keys, pinned model, 15 topic
     for (const n of w.nodes) for (const c of Object.keys(w.connections)) assert(w.nodes.some((x) => x.name === c));
   }
   const p2 = JSON.stringify(loadWorkflow(P2));
-  assert(p2.includes('jev-1.14.0'));
+  assert(p2.includes(ev.DECISION_MODEL));
   for (const [f, n] of [[P1, 'Build Gate Payload'], [P1, 'Apply Gate'], [P2, 'Build Score Payloads'], [P2, 'Aggregate Scores']]) {
     const m = /const TOPIC_KEYS = (\[[\s\S]*?\]);/.exec(codeOf(f, n));
     assert.deepEqual(new Function('return ' + m[1])(), ev.TOPIC_KEYS, n);

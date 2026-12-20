@@ -68,7 +68,7 @@ create table if not exists public.articles (
   raw_rss_html    text,
   full_body       text check (full_body is null or char_length(full_body) <= 7000),
   scrape_tier     smallint check (scrape_tier between 1 and 3),
-  jev_gate        jsonb,                                   -- Pipeline 1 triage outputs (audit)
+  gate_result      jsonb,                                   -- Pipeline 1 triage outputs (audit)
   topic_weights   jsonb not null default '{}'::jsonb
                   check (public.is_valid_jsonb_map(topic_weights, public.topic_keys(), 0, 1)),
   status          text not null default 'pending_scoring'

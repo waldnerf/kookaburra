@@ -72,10 +72,10 @@ test('other src/** files only reference valid keys', () => {
   }
 });
 
-test('evals/run_jev_eval.mjs TOPIC_KEYS order + TOPIC_DESC keys', async () => {
-  const js = rd('evals/run_jev_eval.mjs');
+test('evals/run_eval.mjs TOPIC_KEYS order + TOPIC_DESC keys', async () => {
+  const js = rd('evals/run_eval.mjs');
   assert.deepEqual(arrayAfter(js, /TOPIC_KEYS\s*=/), CANON);
-  const mod = await import(pathToFileURL(path.join(root, 'evals/run_jev_eval.mjs')).href);
+  const mod = await import(pathToFileURL(path.join(root, 'evals/run_eval.mjs')).href);
   assert.deepEqual(mod.TOPIC_KEYS, CANON);
   assert.deepEqual(Object.keys(mod.TOPIC_DESC), CANON);
   assert.deepEqual(typos(js), []);
@@ -87,7 +87,7 @@ test('golden_articles.json topic keys valid', () => {
 });
 
 test('n8n/code/*.js adapter TOPIC_KEYS order + TOPIC_DESC', () => {
-  const js = rd('n8n/code/_jev_adapter.js');
+  const js = rd('n8n/code/_decision_adapter.js');
   assert.deepEqual(arrayAfter(js, /TOPIC_KEYS\s*=/), CANON);
   const dm = /TOPIC_DESC\s*=\s*\{([\s\S]*?)\n\};/.exec(js);
   assert.deepEqual([...dm[1].matchAll(/^\s*([a-z_]+)\s*:/gm)].map((x) => x[1]), CANON);
@@ -111,8 +111,8 @@ test('n8n/workflows/*.json Code nodes: every embedded TOPIC_KEYS equals canon; n
   assert(found > 0, 'no TOPIC_KEYS found in any workflow Code node');
 });
 
-test('n8n adapter text embedded in workflows equals n8n/code/_jev_adapter.js', () => {
-  const adapter = rd('n8n/code/_jev_adapter.js').trimEnd();
+test('n8n adapter text embedded in workflows equals n8n/code/_decision_adapter.js', () => {
+  const adapter = rd('n8n/code/_decision_adapter.js').trimEnd();
   let n = 0;
   for (const f of ls('n8n/workflows', /\.json$/)) for (const nd of JSON.parse(rd('n8n/workflows/' + f)).nodes) {
     const c = nd.parameters?.jsCode; if (c && c.includes('const TOPIC_KEYS')) { n++; assert(c.includes(adapter), `${f}/${nd.name} adapter drift`); }
@@ -120,20 +120,11 @@ test('n8n adapter text embedded in workflows equals n8n/code/_jev_adapter.js', (
   assert(n > 0);
 });
 
-test('no jev-latest anywhere; jev-1.14.0 pinned in evals, n8n, golden', () => {
-  const skip = new Set(['node_modules', '.next', '.git', 'qa-artifacts']);
-  const walk = (d) => readdirSync(path.join(root, d), { withFileTypes: true }).flatMap((e) =>
-    skip.has(e.name) ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
-  const offenders = [];
-  for (const f of walk('.')) {
-    if (/package-lock|\.(png|ico|jpg|woff2?)$|tests\/topic_keys/.test(f)) continue;
-    const t = readFileSync(path.join(root, f), 'utf8');
-    // allow prose that forbids it ("Never jev-latest"); flag usage as a value
-    for (const l of t.split('\n')) if (/jev-latest/i.test(l) && !/never|not|no |don't|forbid|ban|must|pinned|fail|assert|reject|unpinned/i.test(l)) offenders.push(`${f}: ${l.trim().slice(0, 100)}`);
-  }
-  assert.deepEqual(offenders, []);
-  assert.match(rd('evals/run_jev_eval.mjs'), /JEV_MODEL\s*=\s*'jev-1\.14\.0'/);
-  assert.equal(JSON.parse(rd('evals/golden_articles.json')).model, 'jev-1.14.0');
-  assert.match(rd('n8n/code/_jev_adapter.js'), /jev-1\.14\.0/);
-  for (const f of ['pipeline_1_ingest_gate.json', 'pipeline_2_topic_scorer.json']) assert(rd('n8n/workflows/' + f).includes('jev-1.14.0'), f);
+test('decision model is pinned and identical in evals, n8n, golden', () => {
+  const pin = (f) => /DECISION_MODEL\s*=\s*'([^']+)'/.exec(rd(f))[1];
+  const model = pin('evals/run_eval.mjs');
+  assert(!/latest|~/.test(model), model);
+  assert.equal(pin('n8n/code/_decision_adapter.js'), model);
+  assert.equal(JSON.parse(rd('evals/golden_articles.json')).model, model);
+  for (const f of ['pipeline_1_ingest_gate.json', 'pipeline_2_topic_scorer.json']) assert(rd('n8n/workflows/' + f).includes(model), f);
 });
