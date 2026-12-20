@@ -37,6 +37,8 @@ export default function Login() {
         <p className="mt-5 max-w-[22ch] font-display text-2xl leading-snug text-paper/90">The AI news that matters to <em>you</em>, one swipe at a time.</p>
       </div>
       <div className="space-y-4">
+        <button type="button" onClick={google} className="min-h-tap w-full bg-signal font-sans text-sm font-extrabold uppercase tracking-[0.16em] text-ink">Continue with Google</button>
+        {state !== 'sent' && <p className="text-center font-sans text-[11px] font-bold uppercase tracking-[0.2em] text-paper-faint">or</p>}
         {state === 'sent' ? (
           <p data-testid="check-email" className="border-l-4 border-signal pl-4 font-sans text-lg text-paper">Check your email — we sent a sign-in link to <b>{email}</b>.</p>
         ) : (
@@ -44,12 +46,11 @@ export default function Login() {
             <label htmlFor="email" className="block font-sans text-[11px] font-bold uppercase tracking-[0.16em] text-paper-dim">Email</label>
             <input id="email" type="email" inputMode="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@work.com"
                    className="min-h-tap w-full border-b-2 border-paper/40 bg-transparent py-2 font-sans text-xl text-paper outline-none placeholder:text-paper-faint focus:border-signal" />
-            <button type="submit" disabled={state === 'sending'} className="min-h-tap w-full bg-signal font-sans text-sm font-extrabold uppercase tracking-[0.16em] text-ink disabled:opacity-50">
+            <button type="submit" disabled={state === 'sending'} className="min-h-tap w-full border border-paper/40 font-sans text-sm font-bold uppercase tracking-[0.16em] text-paper disabled:opacity-50">
               {state === 'sending' ? 'Sending…' : 'Email me a link'}
             </button>
           </form>
         )}
-        <button type="button" onClick={google} className="min-h-tap w-full border border-paper/40 font-sans text-sm font-bold uppercase tracking-[0.16em] text-paper">Continue with Google</button>
         {error && <p role="alert" data-testid="login-error" className="font-sans text-sm text-signal">{error}</p>}
       </div>
     </main>
