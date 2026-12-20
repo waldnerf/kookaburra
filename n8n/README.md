@@ -8,7 +8,7 @@ Workflows in `workflows/` are generated from Code-node sources in `code/` by `no
 |---|---|
 | `SUPABASE_URL` | e.g. `https://<ref>.supabase.co` |
 | `SUPABASE_SERVICE_ROLE_KEY` | service role (Pipelines 1, 2 only) |
-| `OPENROUTER_API_KEY` | OpenRouter key (Pipelines 1, 2) |
+| (no variable) | the OpenRouter key is an n8n credential of type OpenRouter; its id/name are set in `build_workflows.mjs` |
 | `DECISION_MODEL` | optional; overrides `perplexity/pplx-decider-v1.3:free` |
 | `GITHUB_WEBHOOK_SECRET` | HMAC secret shared with the GitHub webhook |
 | `N8N_API_KEY` | n8n public API key (Settings > n8n API) used by the deployer |

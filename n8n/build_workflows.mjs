@@ -19,17 +19,17 @@ const sbHeaders = (extra = []) => ({ parameters: [
   ...extra,
 ] });
 const http = (name, pos, p, extra = {}) => node(name, 'n8n-nodes-base.httpRequest', 4.2, pos, { authentication: 'none', ...p }, extra);
+// Reference to the credential stored in n8n (an id and a name, not the key). Change it if the credential is recreated.
+const OPENROUTER_CREDENTIAL = { id: '4kMNS3GvRq1Fkgtv', name: 'Unnamed credential' };
 // One request every 6s keeps both pipelines together under the free tier's 20 requests/minute.
 // No in-node retry (it would spend quota): failures are picked up on the next run.
 const decisionCall = (name, pos) => http(name, pos, {
   method: 'POST', url: 'https://openrouter.ai/api/v1/decisions',
-  sendHeaders: true, headerParameters: { parameters: [
-    { name: 'Authorization', value: '=Bearer {{ $env.OPENROUTER_API_KEY }}' },
-    { name: 'Content-Type', value: 'application/json' },
-  ] },
+  authentication: 'predefinedCredentialType', nodeCredentialType: 'openRouterApi',
+  sendHeaders: true, headerParameters: { parameters: [{ name: 'Content-Type', value: 'application/json' }] },
   sendBody: true, specifyBody: 'json', jsonBody: '={{ JSON.stringify($json.payload) }}',
   options: { timeout: 60000, batching: { batch: { batchSize: 1, batchInterval: 6000 } } },
-}, { onError: 'continueRegularOutput' });
+}, { onError: 'continueRegularOutput', credentials: { openRouterApi: OPENROUTER_CREDENTIAL } });
 const chain = (...names) => Object.fromEntries(names.slice(0, -1).map((a, i) => [a, { main: [[{ node: names[i + 1], type: 'main', index: 0 }]] }]));
 const wf = (name, nodes, connections, settings = {}) => ({ name, nodes, connections, settings: { executionOrder: 'v1', ...settings } });
 const write = (file, obj) => writeFileSync(path.join(here, 'workflows', file), JSON.stringify(obj, null, 2) + '\n');

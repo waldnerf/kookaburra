@@ -101,16 +101,13 @@
         -100
       ],
       "parameters": {
-        "authentication": "none",
+        "authentication": "predefinedCredentialType",
         "method": "POST",
         "url": "https://openrouter.ai/api/v1/decisions",
+        "nodeCredentialType": "openRouterApi",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            {
-              "name": "Authorization",
-              "value": "=Bearer {{ $env.OPENROUTER_API_KEY }}"
-            },
             {
               "name": "Content-Type",
               "value": "application/json"
@@ -130,7 +127,13 @@
           }
         }
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "openRouterApi": {
+          "id": "4kMNS3GvRq1Fkgtv",
+          "name": "Unnamed credential"
+        }
+      }
     },
     {
       "id": "00000000-0000-4000-8000-000000000016",
