@@ -243,11 +243,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---------------- Login ----------------
   await shot('09-login');
-  check('login page renders (heading, email, buttons)', (await page.locator('h1').innerText()).includes('Kookaburra') && (await page.locator('#email').count()) === 1 && (await page.locator('button').count()) >= 2);
+  check('login page renders (heading, email, password, buttons)', (await page.locator('h1').innerText()).includes('Kookaburra') && (await page.locator('#email').count()) === 1 && (await page.locator('#password').count()) === 1 && (await page.locator('button').count()) >= 2);
   const lsmall = await page.evaluate(() => [...document.querySelectorAll('button,input,a')].filter((e) => { const r = e.getBoundingClientRect(); return r.height < 43.5 || r.width < 43.5; }).map((e) => e.tagName + e.id));
   check('login tap targets >= 44x44', lsmall.length === 0, lsmall.join());
-  await page.fill('#email', 'not-an-email');
-  await page.getByRole('button', { name: /email me a link/i }).click();
+  await page.fill('#email', 'not-an-email'); await page.fill('#password', 'longenough1');
+  await page.getByRole('button', { name: /^sign in$/i }).click();
   await sleep(300);
   const err = page.locator('[data-testid=login-error]');
   check('invalid email rejected inline', (await err.count()) === 1 && /valid email/i.test(await err.innerText()), (await err.count()) ? await err.innerText() : 'no error element');

@@ -7,18 +7,21 @@ const crypto = require('crypto');
 const TRACKING = /^(utm_|fbclid$|gclid$|mc_cid$|mc_eid$)/i;
 
 // OQ-8: https, lowercase host, strip fragment, strip utm_*/click-id params, strip trailing slash.
+// Written without the URL class: it is not available inside n8n's Code-node sandbox.
+function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
 function canonicalizeUrl(raw) {
-  let u;
-  try { u = new URL(String(raw).trim()); } catch (e) { return null; }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-  u.protocol = 'https:';
-  if (u.port === '80' || u.port === '443') u.port = '';
-  u.hash = '';
-  for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k)) u.searchParams.delete(k);
-  u.pathname = u.pathname.replace(/\/+$/, '');
-  let s = u.toString();
-  if (u.pathname === '/' && !u.search) s = s.replace(/\/$/, '');
-  return s;
+  const m = /^(https?):\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(String(raw).trim());
+  if (!m) return null;
+  const host = m[2].replace(/^[^@]*@/, '').toLowerCase().replace(/:(80|443)$/, '');
+  if (!host) return null;
+  let path = m[3].replace(/\/+$/, '').replace(/ /g, '%20');
+  let query = '';
+  if (m[4]) {
+    const kept = m[4].slice(1).split('&').filter((p) => p && !TRACKING.test(safeDecode(p.split('=')[0])));
+    if (kept.length) query = '?' + kept.join('&');
+  }
+  if (!path && query) path = '/';
+  return 'https://' + host + path + query;
 }
 const sha256Hex = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -69,7 +72,7 @@ function itemImage(block, html) {
   if (img && /^https?:\/\//i.test(img[1]) && !/1x1|pixel|spacer|tracking/i.test(img[1])) return decodeEntities(img[1]);
   return null;
 }
-function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return null; } }
+function hostOf(u) { const m = /^https?:\/\/([^\/?#:]+)/i.exec(String(u)); return m ? m[1].toLowerCase().replace(/^www\./, '') : null; }
 
 const FETCH_TIMEOUT = 15000, CONCURRENCY = 4;
 const UA = 'Mozilla/5.0 (compatible; KookaburraBot/1.0)';

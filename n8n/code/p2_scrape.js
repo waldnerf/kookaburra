@@ -41,13 +41,24 @@ function blocksText(container) {
   }
   return parts.join('\n\n');
 }
+// Resolve a possibly relative href against the page URL (no URL class in the n8n sandbox).
+function resolveUrl(href, base) {
+  const h = String(href).trim();
+  if (/^https?:\/\//i.test(h)) return h;
+  const b = /^(https?:)\/\/([^\/?#]+)([^?#]*)/i.exec(String(base));
+  if (!b) return null;
+  if (h.startsWith('//')) return b[1] + h;
+  if (h.startsWith('/')) return b[1] + '//' + b[2] + h;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return null;
+  return b[1] + '//' + b[2] + b[3].replace(/[^\/]*$/, '') + h;
+}
 function metaImage(html, base) {
   for (const re of [
     /<meta\b[^>]*\b(?:property|name)\s*=\s*["'](?:og:image|twitter:image)["'][^>]*\bcontent\s*=\s*["']([^"']+)["']/i,
     /<meta\b[^>]*\bcontent\s*=\s*["']([^"']+)["'][^>]*\b(?:property|name)\s*=\s*["'](?:og:image|twitter:image)["']/i,
   ]) {
     const m = re.exec(html);
-    if (m) { try { const u = new URL(decodeEntities(m[1]), base); if (/^https?:$/.test(u.protocol)) return u.toString(); } catch (e) { /* ignore */ } }
+    if (m) { const u = resolveUrl(decodeEntities(m[1]), base); if (u) return u; }
   }
   return null;
 }
