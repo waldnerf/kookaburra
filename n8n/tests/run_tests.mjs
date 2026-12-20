@@ -275,6 +275,8 @@ await t('detect: main-only, workflows json only, dedupe; ignores other refs/even
 await t('fetch/sanitize + upsert: strips keys, create then update (no duplicate), activate', async () => {
   const raw = JSON.stringify({ id: '9', active: true, tags: [1], pinData: {}, versionId: 'v', name: 'WF', nodes: [], connections: {}, settings: { executionOrder: 'v1' } });
   const fs = await runCode(codeOf(P3, 'Fetch and Sanitize'), { input: [{ repo: 'o/r', sha: 'a'.repeat(40), path: 'n8n/workflows/w.json' }], helpers: { httpRequest: async () => raw } });
+  const asObj = await runCode(codeOf(P3, 'Fetch and Sanitize'), { input: [{ repo: 'o/r', sha: 'a'.repeat(40), path: 'n8n/workflows/w.json' }], helpers: { httpRequest: async () => JSON.parse(raw) } });
+  assert.deepEqual(asObj.out[0].json.workflow, fs.out[0].json.workflow);
   const wfj = fs.out[0].json.workflow;
   assert.deepEqual(Object.keys(wfj), ['name', 'nodes', 'connections', 'settings']);
   const store = []; const log = [];
