@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test:keys
+      - run: npm run test:lib
+      - run: npm run eval:dry
+      - run: npm run test:n8n
+      - name: Workflow JSON matches its sources
+        run: |
+          node n8n/build_workflows.mjs
+          git diff --exit-code n8n/workflows
+      - run: npm run build
+
+  sql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply stub, migrations and RPC assertions
+        run: |
+          set -o pipefail
+          { cat supabase/tests/00_supabase_stub.sql
+            for f in supabase/migrations/*.sql; do cat "$f"; echo; done
+            cat supabase/tests/rpc_assertions.sql
+          } | psql -X -q -v ON_ERROR_STOP=1 -d postgres

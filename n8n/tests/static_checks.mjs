@@ -3,7 +3,8 @@ import { readFileSync, writeFileSync, mkdtempSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-const dir = new URL('../workflows/', import.meta.url).pathname;
+import { fileURLToPath } from 'node:url';
+const dir = fileURLToPath(new URL('../workflows/', import.meta.url));
 const tmp = mkdtempSync(path.join(tmpdir(), 'n8ncheck-'));
 let fail = 0, codeNodes = 0;
 for (const f of readdirSync(dir).filter((x) => x.endsWith('.json'))) {

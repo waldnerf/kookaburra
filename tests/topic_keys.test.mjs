@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rd = (p) => readFileSync(path.join(root, p), 'utf8');
@@ -75,7 +75,7 @@ test('other src/** files only reference valid keys', () => {
 test('evals/run_jev_eval.mjs TOPIC_KEYS order + TOPIC_DESC keys', async () => {
   const js = rd('evals/run_jev_eval.mjs');
   assert.deepEqual(arrayAfter(js, /TOPIC_KEYS\s*=/), CANON);
-  const mod = await import(path.join(root, 'evals/run_jev_eval.mjs'));
+  const mod = await import(pathToFileURL(path.join(root, 'evals/run_jev_eval.mjs')).href);
   assert.deepEqual(mod.TOPIC_KEYS, CANON);
   assert.deepEqual(Object.keys(mod.TOPIC_DESC), CANON);
   assert.deepEqual(typos(js), []);
