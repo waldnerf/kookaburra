@@ -10,7 +10,7 @@ export function DwellRing({ ms, size = 36 }: { ms: number; size?: number }) {
          data-testid="dwell-ring" data-ms={Math.round(ms)} className="relative shrink-0" style={{ width: size, height: size }}>
       <svg width={size} height={size} className="-rotate-90">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="currentColor" strokeOpacity={0.18} strokeWidth={3} />
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={p >= 1 ? '#F2EDE3' : '#FF4A1C'} strokeWidth={3}
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={p >= 1 ? '#F2EDE3' : '#FF7F3E'} strokeWidth={3}
                 strokeLinecap="butt" strokeDasharray={c} strokeDashoffset={c * (1 - p)} />
       </svg>
       <span className="absolute inset-0 grid place-items-center font-sans text-[10px] font-semibold tabular-nums text-paper-dim">

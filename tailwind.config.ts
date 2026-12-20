@@ -7,7 +7,7 @@ const config: Config = {
       colors: {
         ink: { DEFAULT: '#0B0B0A', 2: '#151513', 3: '#22221F' }, // dominant surface
         paper: { DEFAULT: '#F2EDE3', dim: '#B9B3A6', faint: '#7A766C' },
-        signal: { DEFAULT: '#FF4A1C', deep: '#C93410' }, // the single accent
+        signal: { DEFAULT: '#FF7F3E', deep: '#D9541A' }, // the single accent: the logo's mid orange
       },
       fontFamily: {
         display: ['"Fraunces Variable"', 'Georgia', 'serif'],

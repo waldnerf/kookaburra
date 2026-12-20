@@ -31,7 +31,8 @@ export default function Login() {
   return (
     <main className="mx-auto flex min-h-[100dvh] max-w-[480px] flex-col justify-between px-6 py-10">
       <div>
-        <p className="font-sans text-[11px] font-bold uppercase tracking-[0.2em] text-signal">AI &amp; Tech · Daily</p>
+        <img src="/brand/kookaburra-mark.png" alt="" width={52} height={72} className="h-[72px] w-auto" />
+        <p className="mt-6 font-sans text-[11px] font-bold uppercase tracking-[0.2em] text-signal">AI &amp; Tech · Daily</p>
         <h1 className="mt-4 font-display text-6xl font-bold italic leading-[0.95] tracking-tight text-paper">Kookaburra<span className="text-signal">.</span></h1>
         <p className="mt-5 max-w-[22ch] font-display text-2xl leading-snug text-paper/90">The AI news that matters to <em>you</em>, one swipe at a time.</p>
       </div>
