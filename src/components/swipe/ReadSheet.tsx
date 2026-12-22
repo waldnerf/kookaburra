@@ -3,9 +3,12 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useDragControls } from 'framer-motion';
 import { DEMO_BODY } from '@/lib/demo';
 import { DEMO_MODE, getSupabase } from '@/lib/supabase/client';
-import type { DeckItem } from '@/lib/types';
+import type { ReadableItem } from '@/lib/types';
+import { BookmarkIcon } from './ActionDock';
 
-export function ReadSheet({ item, open, onClose }: { item: DeckItem; open: boolean; onClose: () => void }) {
+export function ReadSheet({ item, open, onClose, saved, onToggleSave }: {
+  item: ReadableItem; open: boolean; onClose: () => void; saved?: boolean; onToggleSave?: () => void;
+}) {
   const controls = useDragControls();
   const [body, setBody] = useState<string | null | undefined>(undefined);
 
@@ -55,8 +58,16 @@ export function ReadSheet({ item, open, onClose }: { item: DeckItem; open: boole
                   {body === null && <p className="text-paper-dim">Full text isn’t available for this story.</p>}
                 </div>
               )}
-              <a href={item.url} target="_blank" rel="noopener noreferrer"
-                 className="mt-6 inline-flex min-h-tap items-center border-b-2 border-signal font-sans text-sm font-bold uppercase tracking-[0.14em] text-paper">Read at source ↗</a>
+              <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2">
+                <a href={item.url} target="_blank" rel="noopener noreferrer"
+                   className="inline-flex min-h-tap items-center border-b-2 border-signal font-sans text-sm font-bold uppercase tracking-[0.14em] text-paper">Read at source ↗</a>
+                {onToggleSave && (
+                  <button type="button" data-testid="sheet-save" aria-pressed={!!saved} onClick={onToggleSave}
+                          className={`inline-flex min-h-tap items-center gap-2 font-sans text-sm font-bold uppercase tracking-[0.14em] ${saved ? 'text-signal' : 'text-paper'}`}>
+                    <BookmarkIcon filled={!!saved} size={18} />{saved ? 'Saved' : 'Save for later'}
+                  </button>
+                )}
+              </div>
             </div>
           </motion.div>
         </div>

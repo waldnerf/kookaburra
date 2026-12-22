@@ -6,7 +6,6 @@ import { FORMAT_LABELS } from '@/lib/topics';
 import type { DeckItem, SwipeAction } from '@/lib/types';
 import { ActionDock } from './ActionDock';
 import { CardImage } from './CardImage';
-import { DwellRing } from './DwellRing';
 import { HeartBurst } from './HeartBurst';
 import { TopicChips } from './TopicChips';
 
@@ -16,14 +15,15 @@ const DOUBLE_TAP_MS = 300;
 
 export interface SwipeCardProps {
   item: DeckItem;
-  dwellMs: number;
+  saved: boolean;
+  onToggleSave: () => void;
   locked: boolean;            // Read Full sheet open: gestures disabled
   exitDir: number;            // -1 | 1 for AnimatePresence custom
   onDecide: (a: SwipeAction, via: 'swipe' | 'tap' | 'button') => void;
   onRead: () => void;
 }
 
-export function SwipeCard({ item, dwellMs, locked, exitDir, onDecide, onRead }: SwipeCardProps) {
+export function SwipeCard({ item, saved, onToggleSave, locked, exitDir, onDecide, onRead }: SwipeCardProps) {
   const reduce = useReducedMotion();
   const ref = useRef<HTMLDivElement>(null);
   const x = useMotionValue(0);
@@ -92,7 +92,6 @@ export function SwipeCard({ item, dwellMs, locked, exitDir, onDecide, onRead }: 
             {fmt && <span data-testid="format-pill" className="border border-signal/70 px-1.5 py-[3px] font-bold uppercase tracking-[0.12em] text-signal">{fmt}</span>}
           </p>
         </div>
-        <DwellRing ms={dwellMs} />
       </header>
 
       <div className="relative mx-4 min-h-0 flex-[1.05]">
@@ -108,7 +107,7 @@ export function SwipeCard({ item, dwellMs, locked, exitDir, onDecide, onRead }: 
         <div className="mt-auto pb-1"><TopicChips weights={item.topic_weights} /></div>
       </div>
 
-      <ActionDock disabled={locked} onDislike={() => decide('dislike', 'button')} onRead={onRead} onLike={() => decide('like', 'button')} />
+      <ActionDock disabled={locked} saved={saved} onSave={onToggleSave} onDislike={() => decide('dislike', 'button')} onRead={onRead} onLike={() => decide('like', 'button')} />
 
       <motion.span aria-hidden style={{ opacity: likeOpacity }} className="pointer-events-none absolute left-5 top-24 -rotate-12 border-4 border-signal px-3 py-1 font-display text-3xl font-black uppercase tracking-wider text-signal">Like</motion.span>
       <motion.span aria-hidden style={{ opacity: nopeOpacity }} className="pointer-events-none absolute right-5 top-24 rotate-12 border-4 border-paper px-3 py-1 font-display text-3xl font-black uppercase tracking-wider text-paper">Pass</motion.span>

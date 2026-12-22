@@ -56,7 +56,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('publisher shown', (await page.locator('[data-testid=publisher]').first().innerText()) === 'Hugging Face');
   check('relative age shown', /^(now|\d+[mhd])$/.test(await page.locator('[data-testid=age]').first().innerText()));
   check('format pill shown (Breaking)', /breaking/i.test(await page.locator('[data-testid=format-pill]').first().innerText()));
-  check('dwell ring present (progressbar 0..15)', (await page.locator('[data-testid=dwell-ring]').first().getAttribute('aria-valuemax')) === '15');
+  check('no visible timer or ring on the card (removed in v1.2)', (await page.locator('[data-testid=dwell-ring], [role=progressbar]').count()) === 0);
   check('headline present', ((await headline()) || '').startsWith('Open-weight 70B'));
   const lead = await page.locator('[data-testid=lead]').first().innerText();
   check('lead present and <= ~280 chars', lead.length > 20 && lead.length <= 285, lead.length);
@@ -65,7 +65,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('gradient fallback when no image_url', (await page.locator('[data-testid=card-gradient]').count()) === 1 && (await page.locator('[data-testid=card-image]').count()) === 0 &&
         /linear-gradient/.test(await page.locator('[data-testid=card-gradient]').first().evaluate((e) => getComputedStyle(e).backgroundImage)));
   const dk = (await page.locator('[data-testid=dock] button').allInnerTexts()).map((s) => s.trim().replace(/\s+/g, ' '));
-  check('dock has Dislike, Read Full, Like', dk.length === 3 && /✕/.test(dk[0]) && /Read Full/i.test(dk[1]) && /♥/.test(dk[2]), JSON.stringify(dk));
+  check('dock has Dislike, Save, Read Full, Like', dk.length === 4 && /✕/.test(dk[0]) && (await page.locator('[data-testid=btn-save]').count()) === 1 && /Read Full/i.test(dk[2]) && /♥/.test(dk[3]), JSON.stringify(dk));
   check('dock visible within viewport', await page.locator('[data-testid=dock]').evaluate((e) => { const r = e.getBoundingClientRect(); return r.bottom <= innerHeight && r.top > 0; }));
   check('no console/page errors on load', consoleErrors.length === 0, consoleErrors.join(' | ').slice(0, 300));
 
@@ -79,20 +79,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('CSS body padding references env(safe-area-inset-*) all four sides', sa.rules.some((r) => /^body/.test(r) && ['top', 'right', 'bottom', 'left'].every((s) => r.includes(`safe-area-inset-${s}`))), sa.rules.join(' || '));
   check('viewport meta has viewport-fit=cover', /viewport-fit=cover/.test(sa.vf || ''), sa.vf);
 
-  // ---------------- Dwell ring ----------------
-  const ms0 = +(await page.locator('[data-testid=dwell-ring]').first().getAttribute('data-ms'));
-  await sleep(1500);
-  const ms1 = +(await page.locator('[data-testid=dwell-ring]').first().getAttribute('data-ms'));
-  check('dwell ring advances over time', ms1 - ms0 >= 1000, `${ms0} -> ${ms1}`);
-  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
-  const h0 = +(await page.locator('[data-testid=dwell-ring]').first().getAttribute('data-ms'));
-  await sleep(1500);
-  const h1 = +(await page.locator('[data-testid=dwell-ring]').first().getAttribute('data-ms'));
-  check('dwell ring pauses while page hidden', h1 - h0 < 250, `${h0} -> ${h1}`);
-  await page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
-  await sleep(700);
-  const h2 = +(await page.locator('[data-testid=dwell-ring]').first().getAttribute('data-ms'));
-  check('dwell ring resumes when visible; hidden time not counted', h2 > h1 && h2 - h1 < 1500, `${h1} -> ${h2}`);
+  // ---------------- Save for later (no card change, no swipe event) ----------------
+  const hl0 = await headline();
+  const sv = page.locator('[data-testid=btn-save]');
+  check('save button starts unsaved', (await sv.getAttribute('data-saved')) === 'false');
+  await sv.click(); await sleep(200);
+  check('save toggles on without advancing the card', (await sv.getAttribute('data-saved')) === 'true' && (await headline()) === hl0);
+  check('saving emits no swipe event', (await swipes()).length === 0, JSON.stringify(await swipes()));
+  await sv.click(); await sleep(200);
+  check('second tap un-saves', (await sv.getAttribute('data-saved')) === 'false');
 
   // ---------------- Swipe right = like ----------------
   await fresh();
@@ -105,7 +100,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('swipe right => exactly 1 like event for article 1', s.length === 1 && s[0].action === 'like' && s[0].article_id.endsWith('000000000001'), JSON.stringify(s));
   check('swipe event payload shape (dwell_ms>=1000, opened_full=false)', s[0] && s[0].dwell_ms >= 1000 && s[0].opened_full === false && Object.keys(s[0]).sort().join() === 'action,article_id,dwell_ms,opened_full', JSON.stringify(s[0]));
   check('next card shown after swipe', ((await headline()) || '').startsWith('Speculative decoding'));
-  check('dwell ring resets for new card', +(await page.locator('[data-testid=dwell-ring]').first().getAttribute('data-ms')) < 1500);
+  check('next card also has no timer', (await page.locator('[data-testid=dwell-ring]').count()) === 0);
 
   // ---------------- Swipe left = dislike ----------------
   await drag(320, 420, 60, 410);
@@ -253,6 +248,41 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('invalid email rejected inline', (await err.count()) === 1 && /valid email/i.test(await err.innerText()), (await err.count()) ? await err.innerText() : 'no error element');
   check('invalid email: no "check your email" success state', (await page.locator('[data-testid=check-email]').count()) === 0);
   await shot('10-login-error');
+
+  // ---------------- Hot start picker ----------------
+  await fresh('/welcome');
+  await shot('11-welcome');
+  const cont = page.locator('[data-testid=welcome-continue]');
+  check('welcome: 15 topic tiles', (await page.locator('[data-testid^=topic-]').count()) === 15);
+  check('welcome: continue disabled with 0 picked', await cont.isDisabled());
+  await page.locator('[data-testid=topic-foundation_models]').click();
+  await page.locator('[data-testid=topic-agentic_workflows]').click();
+  check('welcome: still disabled with 2 picked', await cont.isDisabled());
+  await page.locator('[data-testid=topic-scientific_ai]').click();
+  check('welcome: enabled with 3 picked, shows count', !(await cont.isDisabled()) && /3 topics/i.test(await cont.innerText()), await cont.innerText());
+  check('welcome: picked tile is aria-pressed', (await page.locator('[data-testid=topic-scientific_ai]').getAttribute('aria-pressed')) === 'true');
+  check('welcome: skip link present', (await page.locator('[data-testid=welcome-skip]').count()) === 1);
+  const wsmall = await page.evaluate(() => [...document.querySelectorAll('button,a')].filter((e) => { const r = e.getBoundingClientRect(); return r.height < 43.5 || r.width < 43.5; }).length);
+  check('welcome tap targets >= 44x44', wsmall === 0, wsmall);
+
+  // ---------------- Saved page ----------------
+  await fresh('/saved');
+  await shot('12-saved');
+  check('saved: lists items with Remove', (await page.locator('[data-testid=saved-item]').count()) >= 1 && (await page.locator('[data-testid=saved-remove]').count()) >= 1);
+  const n0 = await page.locator('[data-testid=saved-item]').count();
+  await page.locator('[data-testid=saved-remove]').first().click(); await sleep(200);
+  check('saved: remove drops the row', (await page.locator('[data-testid=saved-item]').count()) === n0 - 1);
+
+  // ---------------- Admin dashboard (demo fixtures) ----------------
+  await fresh('/admin');
+  await shot('13-admin');
+  check('admin: KPI tiles render', (await page.locator('[data-testid=kpi-users]').count()) === 1 && (await page.locator('[data-testid=chart-activity]').count()) === 1);
+  await page.locator('[data-testid=tab-users]').click(); await sleep(150);
+  check('admin: users table lists users', (await page.locator('[data-testid=user-row]').count()) >= 3);
+  await page.locator('[data-testid=user-row] a').first().click();
+  await page.waitForSelector('[data-testid=chart-evolution]');
+  check('admin: user page shows preference evolution + vector', (await page.locator('[data-testid=affinity-bars] li').count()) === 15);
+  await shot('14-admin-user');
 
   await browser.close();
   const failed = results.filter((r) => !r.pass);

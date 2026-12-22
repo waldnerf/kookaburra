@@ -8,7 +8,7 @@ English-only AI & tech news. Small beta (10–100 users). Zero-cost stack. Andro
 |---|---|---|
 | Frontend | Next.js App Router + TypeScript + Tailwind + Framer Motion on Vercel Hobby | PWA: `public/manifest.json`, `env(safe-area-inset-*)` padding, pointer events (not touch/mouse), min tap target 44×44px. Must wrap into Capacitor/TWA later. |
 | UI | `frontend-design` skill for every UI component | Editorial newsroom look: distinctive serif/display headline + crisp sans metadata, ONE dominant surface theme, ONE sharp accent. No Inter/Roboto defaults, no purple gradients. |
-| DB/Auth | Supabase Free (Postgres + JSONB + Magic Link/OAuth + RLS) | All ranking and swipe-learning math lives in Postgres RPCs (<50ms). **Never route swipe events through n8n.** |
+| DB/Auth | Supabase Free (Postgres + JSONB + email/password auth + RLS) | All ranking and swipe-learning math lives in Postgres RPCs (<50ms). **Never route swipe events through n8n.** |
 | Orchestration | Self-hosted n8n on Hostinger VPS (Docker) | Pipelines decoupled only via `articles.status`. Pipeline 2 batches of 10–15 rows (reverse-proxy 502 timeouts). |
 | CD | Git is the source of truth: `n8n/workflows/*.json` | GitHub `push` to `main` → `n8n_git_deployer` webhook → upsert + activate via `http://localhost:5678/api/v1/workflows`. |
 | LLM | OpenRouter Decisions API, **`perplexity/pplx-decider-v1.3:free`** | Always a pinned id, never a `~latest` alias. Override with env `DECISION_MODEL`. |
@@ -86,8 +86,15 @@ Deck (`get_personalized_deck`): unseen `ready` articles from last 72h, `score = 
 
 ## Card UX (9:16)
 
-Header: favicon + publisher + relative age + format pill + dwell ring (0→15s). Body: OG image (else deterministic topic gradient), bold headline, ~280-char lead, top 2–3 topic chips with `%`. Dock: Dislike ✕ · Read Full ↗ · Like ♥.
-Gestures: double-tap = Like (heart burst + `navigator.vibrate(30)`); swipe right = Like; swipe left = Dislike; Read Full = bottom sheet with `full_body` (`opened_full = true`).
+Header: favicon + publisher + relative age + format pill. **No visible timer or ring** (dwell is still measured silently and sent with the swipe). Body: OG image (else deterministic topic gradient), bold headline, ~280-char lead, top 2–3 topic chips with `%`. Dock: Dislike ✕ · Save 🔖 · Read Full ↗ · Like ♥.
+Gestures: double-tap = Like (heart burst + `navigator.vibrate(30)`); swipe right = Like; swipe left = Dislike; Read Full = bottom sheet with `full_body` (`opened_full = true`). Save toggles a bookmark without advancing the card and is **not** a learning signal.
+
+## Hot start, saves, admin (migration `002`)
+
+- **Hot start:** `user_profiles.onboarded_at` null → `/welcome` picker (≥ 3 of the 15 topics, optional formats, or skip). RPC `set_initial_preferences(topics[], formats[])` sets `u_k = max(u_k, 0.5)` per chosen topic and `f_m = max(f_m, 1.15)` per chosen format; never touches exposure counts; empty arrays = skip.
+- **Save for later:** `saved_articles(user_id, article_id, saved_at)`; RPCs `save_article`, `unsave_article`, `get_saved_articles` (RLS read-own; writes only via RPC); page `/saved`.
+- **Preference history:** `preference_snapshots` gets one row per swipe (written inside `record_swipe_and_update_profile`) plus the onboarding seed.
+- **Admin:** table `admin_users`; `is_admin()`; RPCs `admin_overview`, `admin_daily_activity`, `admin_list_users`, `admin_user_detail`, `admin_preference_history`, `admin_recent_swipes` all call `require_admin()` (errcode `42501`). Pages `/admin` and `/admin/users/[id]`. First admin is added by SQL: `insert into admin_users select id from auth.users where email = '…';`
 
 ## Spec-driven development (SDD)
 
@@ -101,10 +108,10 @@ Use for new features: `spec-analyst` → `spec-architect` → `spec-planner` →
 CLAUDE.md
 docs/PRD.md                product requirements (CLAUDE.md wins on constants)
 .claude/agents/            pipeline-worker.md, qa-tester.md
-supabase/migrations/       001_initial_schema_and_rpcs.sql
+supabase/migrations/       001_initial_schema_and_rpcs.sql, 002_onboarding_saves_admin.sql
 n8n/workflows/             pipeline_1_ingest_gate.json, pipeline_2_topic_scorer.json, n8n_git_deployer.json
 evals/                     golden_articles.json, run_eval.mjs
-src/app/, src/components/swipe/, public/manifest.json, .env.example
+src/app/ (/, /login, /welcome, /saved, /admin), src/components/swipe/, src/components/admin/, public/manifest.json, .env.example
 ```
 
 ## Working agreements

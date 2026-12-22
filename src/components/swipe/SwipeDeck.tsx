@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { useDeck } from '@/hooks/useDeck';
 import { useDwell } from '@/hooks/useDwell';
+import { useSaved } from '@/hooks/useSaved';
 import { recordSwipe } from '@/lib/swipeQueue';
 import type { SwipeAction } from '@/lib/types';
 import { ReadSheet } from './ReadSheet';
@@ -14,7 +15,8 @@ export function SwipeDeck() {
   const [sheet, setSheet] = useState(false);
   const [dir, setDir] = useState(1);
   const opened = useRef(new Set<string>());
-  const { dwellRef, ringMs } = useDwell(!!current, current?.article_id ?? '');
+  const saved = useSaved(true);
+  const { dwellRef } = useDwell(!!current, current?.article_id ?? '');
   const busy = useRef(false);
 
   const decide = useCallback((action: SwipeAction) => {
@@ -53,11 +55,11 @@ export function SwipeDeck() {
       {status === 'empty' && <Status text="You’re caught up." sub="New stories land every few minutes. Check back soon." testId="empty" />}
       <AnimatePresence custom={dir}>
         {status === 'ready' && current && (
-          <SwipeCard key={current.article_id} item={current} dwellMs={ringMs} locked={sheet} exitDir={dir}
+          <SwipeCard key={current.article_id} item={current} saved={saved.isSaved(current.article_id)} onToggleSave={() => void saved.toggle(current.article_id)} locked={sheet} exitDir={dir}
                      onDecide={(a) => decide(a)} onRead={openSheet} />
         )}
       </AnimatePresence>
-      {current && <ReadSheet item={current} open={sheet} onClose={() => setSheet(false)} />}
+      {current && <ReadSheet item={current} open={sheet} onClose={() => setSheet(false)} saved={saved.isSaved(current.article_id)} onToggleSave={() => void saved.toggle(current.article_id)} />}
     </div>
   );
 }

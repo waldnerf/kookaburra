@@ -506,6 +506,222 @@ begin
 end $$;
 
 -- =========================================================================
+-- 8. Migration 002: preference snapshots, hot start, saves, admin
+-- =========================================================================
+truncate public.articles cascade;
+
+-- 8a. snapshot per swipe mirrors the profile
+do $$
+declare u uuid := t.mkuser(); a uuid; p record; n int; s record;
+begin
+  a := t.mkart('{"foundation_models":1.0}', 1, 'paper');
+  perform t.as_user(u); perform public.record_swipe_and_update_profile(a, 'like', 0, false); reset role;
+  a := t.mkart('{"foundation_models":1.0}', 1, 'paper');
+  perform t.as_user(u); perform public.record_swipe_and_update_profile(a, 'like', 0, false);
+  perform public.record_swipe_and_update_profile(a, 'like', 0, false);   -- duplicate: no snapshot
+  reset role;
+  select count(*) into n from public.preference_snapshots where user_id = u;
+  perform t.ok('snapshot: one row per recorded swipe (duplicate adds none)', n = 2, n::text);
+  select * into s from public.preference_snapshots where user_id = u order by id desc limit 1;
+  select * into p from public.user_profiles where user_id = u;
+  perform t.ok('snapshot: last row equals current profile + swipe_count 2, source swipe',
+               s.topic_affinity = p.topic_affinity and s.format_affinity = p.format_affinity and s.swipe_count = 2 and s.source = 'swipe');
+  perform t.as_user(u);
+  perform t.ok('snapshots not readable by the user (42501)', t.err('select * from public.preference_snapshots') = '42501');
+  reset role;
+end $$;
+
+-- 8b. hot start
+do $$
+declare u uuid := t.mkuser(); u2 uuid := t.mkuser(); u3 uuid := t.mkuser(); r jsonb; p record; s record; a uuid; ids uuid[]; hi uuid; lo uuid; n int;
+begin
+  perform t.as_user(u);
+  perform t.ok('hot start: unknown topic -> 22023', t.err($q$select public.set_initial_preferences(array['nope'])$q$) = '22023');
+  perform t.ok('hot start: unknown format -> 22023', t.err($q$select public.set_initial_preferences(array['scientific_ai'], array['gossip'])$q$) = '22023');
+  perform t.ok('hot start: null element -> 22023', t.err($q$select public.set_initial_preferences(array['scientific_ai', null])$q$) = '22023');
+  r := public.set_initial_preferences(array['scientific_ai','chips_compute_infra','scientific_ai'], array['paper']);
+  reset role;
+  select * into p from public.user_profiles where user_id = u;
+  perform t.ok('hot start: chosen topics seeded at 0.5 (duplicates collapse)',
+               t.near((p.topic_affinity->>'scientific_ai')::numeric, 0.5) and t.near((p.topic_affinity->>'chips_compute_infra')::numeric, 0.5), p.topic_affinity::text);
+  perform t.ok('hot start: only chosen topics set', (select count(*) from jsonb_object_keys(p.topic_affinity)) = 2);
+  perform t.ok('hot start: chosen format seeded at 1.15', t.near((p.format_affinity->>'paper')::numeric, 1.15), p.format_affinity::text);
+  perform t.ok('hot start: onboarded_at set, swipe_count 0, exposure untouched', p.onboarded_at is not null and p.swipe_count = 0 and p.topic_exposure_counts = '{}'::jsonb);
+  select * into s from public.preference_snapshots where user_id = u;
+  perform t.ok('hot start: onboarding snapshot at swipe 0', s.source = 'onboarding' and s.swipe_count = 0 and s.topic_affinity = p.topic_affinity);
+  perform t.ok('hot start: rpc reports seeded', (r->>'seeded')::boolean);
+
+  -- never lowers a learned value; re-run keeps onboarded_at
+  update public.user_profiles set topic_affinity = '{"scientific_ai":0.9,"cybersecurity_ai":-0.7,"chips_compute_infra":0.5}', format_affinity = '{"paper":1.3}' where user_id = u;
+  select onboarded_at into s from public.user_profiles where user_id = u;
+  perform t.as_user(u);
+  perform public.set_initial_preferences(array['scientific_ai','cybersecurity_ai','foundation_models'], array['paper','opinion']);
+  reset role;
+  select * into p from public.user_profiles where user_id = u;
+  perform t.ok('hot start re-run: higher learned value kept (0.9)', t.near((p.topic_affinity->>'scientific_ai')::numeric, 0.9));
+  perform t.ok('hot start re-run: dislike -0.7 raised to 0.5 only because explicitly chosen', t.near((p.topic_affinity->>'cybersecurity_ai')::numeric, 0.5));
+  perform t.ok('hot start re-run: unchosen chips_compute_infra untouched at 0.5', t.near((p.topic_affinity->>'chips_compute_infra')::numeric, 0.5));
+  perform t.ok('hot start re-run: formats paper 1.3 kept, opinion 1.15 added', t.near((p.format_affinity->>'paper')::numeric, 1.3) and t.near((p.format_affinity->>'opinion')::numeric, 1.15));
+  perform t.ok('hot start re-run: onboarded_at unchanged', p.onboarded_at = s.onboarded_at);
+
+  -- skip
+  perform t.as_user(u2);
+  r := public.set_initial_preferences('{}', '{}');
+  reset role;
+  select * into p from public.user_profiles where user_id = u2;
+  perform t.ok('skip: onboarded_at set, no seed, no snapshot',
+               p.onboarded_at is not null and p.topic_affinity = '{}'::jsonb and not (r->>'seeded')::boolean
+               and not exists (select 1 from public.preference_snapshots where user_id = u2));
+  perform t.as_user(u2);
+  perform t.ok('skip with null arrays also fine', t.err('select public.set_initial_preferences(null, null)') = '');
+  reset role;
+
+  -- unauthenticated
+  perform set_config('request.jwt.claim.sub', '', true); execute 'set local role authenticated';
+  perform t.ok('hot start without jwt -> 28000', t.err($q$select public.set_initial_preferences(array['scientific_ai'])$q$) = '28000');
+  reset role;
+
+  -- seeded user's first deck ranks the chosen topic first (was recency before)
+  truncate public.articles cascade;
+  lo := t.mkart('{"foundation_models":0.9}', 1);
+  hi := t.mkart('{"scientific_ai":0.9}', 5);
+  perform t.as_user(u3); perform public.set_initial_preferences(array['scientific_ai']);
+  select array_agg(article_id order by "position") into ids from public.get_personalized_deck(10);
+  perform t.ok('hot start: seeded topic outranks a newer unrelated article', ids = array[hi, lo], ids::text);
+  reset role;
+end $$;
+
+-- 8c. save for later
+do $$
+declare u uuid := t.mkuser(); v uuid := t.mkuser(); a1 uuid; a2 uuid; old uuid; pend uuid; r jsonb; n int; ids uuid[]; before_p record; after_p record;
+begin
+  a1 := t.mkart('{"foundation_models":1.0}', 1);
+  a2 := t.mkart('{"agentic_workflows":1.0}', 2);
+  old := t.mkart('{"scientific_ai":1.0}', 200);
+  pend := t.mkart('{"scientific_ai":1.0}', 1, 'paper', 'pending_scoring');
+  select * into before_p from public.user_profiles where user_id = u;
+  perform t.as_user(u);
+  r := public.save_article(a1);
+  perform t.ok('save: returns saved=true', (r->>'saved')::boolean);
+  perform public.save_article(a1);                     -- idempotent
+  perform pg_sleep(0.01);
+  perform public.save_article(old);
+  perform pg_sleep(0.01);
+  perform public.save_article(a2);
+  select count(*) into n from public.saved_articles;   -- RLS: own rows only
+  perform t.ok('save: idempotent, 3 distinct rows for the user', n = 3, n::text);
+  perform t.ok('save: non-ready article -> P0002', t.err(format('select public.save_article(%L)', pend)) = 'P0002');
+  perform t.ok('save: unknown article -> P0002', t.err(format('select public.save_article(%L)', gen_random_uuid())) = 'P0002');
+  perform t.ok('save: direct insert denied (42501)', t.err(format('insert into public.saved_articles(user_id, article_id) values (%L, %L)', u, a2)) = '42501');
+  select array_agg(article_id) into ids from public.get_saved_articles();
+  perform t.ok('get_saved_articles: newest saved first, includes article older than 72h', ids = array[a2, old, a1], ids::text);
+  reset role;
+
+  select * into after_p from public.user_profiles where user_id = u;
+  perform t.ok('save does not touch the profile (no learning signal)',
+               after_p.swipe_count = coalesce(before_p.swipe_count, 0) and coalesce(after_p.topic_affinity, '{}') = coalesce(before_p.topic_affinity, '{}'));
+  perform t.ok('save creates no swipe event', not exists (select 1 from public.swipe_events where user_id = u));
+
+  perform t.as_user(v);
+  select count(*) into n from public.get_saved_articles();
+  perform t.ok('other user sees none of the first user''s saves', n = 0);
+  select count(*) into n from public.saved_articles;
+  perform t.ok('other user RLS: 0 rows in saved_articles', n = 0);
+  reset role;
+
+  perform t.as_user(u);
+  r := public.unsave_article(a1);
+  perform t.ok('unsave: returns saved=false', not (r->>'saved')::boolean);
+  perform public.unsave_article(a1);                   -- idempotent
+  select count(*) into n from public.get_saved_articles();
+  perform t.ok('unsave: removed, others stay', n = 2, n::text);
+  reset role;
+
+  -- a saved article that later fails/gets hidden is not listed
+  update public.articles set status = 'failed' where id = a2;
+  perform t.as_user(u);
+  select count(*) into n from public.get_saved_articles();
+  perform t.ok('saved list hides articles that are no longer ready', n = 1, n::text);
+  reset role;
+
+  perform set_config('request.jwt.claim.sub', '', true); execute 'set local role authenticated';
+  perform t.ok('save without jwt -> 28000', t.err(format('select public.save_article(%L)', a1)) = '28000');
+  reset role;
+  perform t.ok('anon cannot execute save_article', not has_function_privilege('anon', 'public.save_article(uuid)', 'execute'));
+end $$;
+
+-- 8d. admin
+do $$
+declare adm uuid := t.mkuser(); u uuid := t.mkuser(); a uuid; r jsonb; n int; h record; cnt int; sw int; sv int; lk int; fn text;
+begin
+  truncate public.articles cascade;
+  insert into public.admin_users(user_id) values (adm);
+  a := t.mkart('{"scientific_ai":0.8,"foundation_models":0.5}', 1, 'paper');
+  insert into public.articles(id,url,canonical_url,url_hash,title,topic_weights,content_format,status,scored_at,created_at,publisher)
+    values (gen_random_uuid(),'u','u',repeat('a',64),'ready-with-timing','{"scientific_ai":0.6}','paper','ready', now(), now() - interval '10 minutes','Wire');
+  perform t.as_user(u); perform public.set_initial_preferences(array['cybersecurity_ai']); perform public.record_swipe_and_update_profile(a, 'like', 0, false); perform public.save_article(a); reset role;
+
+  -- gating: every admin function refuses a normal user and anon-without-sub
+  perform t.as_user(u);
+  foreach fn in array array['select public.admin_overview()', 'select * from public.admin_daily_activity(7)', 'select * from public.admin_list_users()',
+                            format('select public.admin_user_detail(%L)', u), format('select * from public.admin_preference_history(%L)', u),
+                            format('select * from public.admin_recent_swipes(%L)', u)] loop
+    perform t.ok('admin gate refuses non-admin: ' || left(fn, 40), t.err(fn) = '42501', fn);
+  end loop;
+  perform t.ok('is_admin() false for normal user', not public.is_admin());
+  perform t.ok('admin_users not readable directly (42501)', t.err('select * from public.admin_users') = '42501');
+  perform t.ok('user cannot self-promote (42501)', t.err(format('insert into public.admin_users(user_id) values (%L)', u)) = '42501');
+  reset role;
+  perform t.ok('anon cannot execute admin_overview', not has_function_privilege('anon', 'public.admin_overview()', 'execute'));
+
+  perform t.as_user(adm);
+  perform t.ok('is_admin() true for admin', public.is_admin());
+  r := public.admin_overview();
+  perform t.ok('overview: users_total 2', (r->>'users_total')::int >= 2, r::text);
+  perform t.ok('overview: swipes_total 1, likes_total 1, saves_total 1',
+               (r->>'swipes_total')::int = 1 and (r->>'likes_total')::int = 1 and (r->>'saves_total')::int = 1, r::text);
+  perform t.ok('overview: active_24h = 1, onboarded >= 1', (r->>'active_24h')::int = 1 and (r->>'onboarded')::int >= 1);
+  perform t.ok('overview: articles by status counts ready', (r->'articles'->>'ready')::int = 2, (r->'articles')::text);
+  perform t.ok('overview: median ready minutes ~10', abs((r->>'median_ready_minutes')::numeric - 10) < 0.5, r->>'median_ready_minutes');
+  perform t.ok('overview: by_topic counts scientific_ai twice', (r->'by_topic'->>'scientific_ai')::int = 2, (r->'by_topic')::text);
+  perform t.ok('overview: by_format has paper', (r->'by_format'->>'paper')::int = 2);
+
+  select count(*), max(swipes), max(saves), max(likes) into cnt, sw, sv, lk from public.admin_daily_activity(14);
+  perform t.ok('daily activity: 14 rows, today has 1 swipe/1 like/1 save', cnt = 14 and sw = 1 and sv = 1 and lk = 1);
+  perform t.ok('daily activity: days clamp to 90', (select count(*) from public.admin_daily_activity(500)) = 90);
+
+  select * into h from public.admin_list_users() where user_id = u;
+  perform t.ok('list users: swipes 1, likes 1, saves 1, onboarded, top topic cybersecurity_ai',
+               h.swipe_count = 1 and h.likes = 1 and h.saves = 1 and h.onboarded and h.top_topics ->> 0 = 'cybersecurity_ai', h::text);
+  r := public.admin_user_detail(u);
+  perform t.ok('user detail: counts + vectors', (r->>'likes')::int = 1 and (r->'topic_affinity') ? 'scientific_ai', r::text);
+  perform t.ok('user detail: unknown user -> P0002', t.err(format('select public.admin_user_detail(%L)', gen_random_uuid())) = 'P0002');
+
+  select count(*) into cnt from public.admin_preference_history(u);
+  perform t.ok('history: onboarding seed + 1 swipe = 2 points, in order',
+               cnt = 2 and (select string_agg(source, ',' order by swipe_count, created_at) from public.admin_preference_history(u)) = 'onboarding,swipe');
+  select count(*) into cnt from public.admin_recent_swipes(u);
+  perform t.ok('recent swipes: 1 row with article title', cnt = 1);
+  reset role;
+end $$;
+
+-- 8e. history downsampling keeps first and last, bounded size
+do $$
+declare adm uuid := t.mkuser(); u uuid := t.mkuser(); i int; cnt int; mn int; mx int;
+begin
+  insert into public.admin_users(user_id) values (adm);
+  for i in 1..250 loop
+    insert into public.preference_snapshots(user_id, swipe_count, topic_affinity, format_affinity, source) values (u, i, '{}', '{}', 'swipe');
+  end loop;
+  perform t.as_user(adm);
+  select count(*), min(swipe_count), max(swipe_count) into cnt, mn, mx from public.admin_preference_history(u, 50);
+  perform t.ok('history downsample: <= ~51 points, keeps first (1) and last (250)', cnt between 40 and 60 and mn = 1 and mx = 250, format('%s %s %s', cnt, mn, mx));
+  select count(*) into cnt from public.admin_preference_history(u, 1000);
+  perform t.ok('history under cap returns all 250', cnt = 250);
+  reset role;
+end $$;
+
+-- =========================================================================
 -- Summary
 -- =========================================================================
 select n, case when pass then 'PASS' else 'FAIL' end as result, name, case when pass then '' else detail end as detail from t.results order by n;
