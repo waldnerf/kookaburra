@@ -5,6 +5,7 @@ import { DEMO_BODY } from '@/lib/demo';
 import { DEMO_MODE, getSupabase } from '@/lib/supabase/client';
 import type { ReadableItem } from '@/lib/types';
 import { BookmarkIcon } from './ActionDock';
+import { ShareButton } from './ShareButton';
 
 export function ReadSheet({ item, open, onClose, saved, onToggleSave }: {
   item: ReadableItem; open: boolean; onClose: () => void; saved?: boolean; onToggleSave?: () => void;
@@ -61,6 +62,7 @@ export function ReadSheet({ item, open, onClose, saved, onToggleSave }: {
               <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2">
                 <a href={item.url} target="_blank" rel="noopener noreferrer"
                    className="inline-flex min-h-tap items-center border-b-2 border-signal font-sans text-sm font-bold uppercase tracking-[0.14em] text-paper">Read at source ↗</a>
+                <ShareButton title={item.title} url={item.url} label="Share" testId="sheet-share" />
                 {onToggleSave && (
                   <button type="button" data-testid="sheet-save" aria-pressed={!!saved} onClick={onToggleSave}
                           className={`inline-flex min-h-tap items-center gap-2 font-sans text-sm font-bold uppercase tracking-[0.14em] ${saved ? 'text-signal' : 'text-paper'}`}>

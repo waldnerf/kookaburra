@@ -7,6 +7,7 @@ import type { DeckItem, SwipeAction } from '@/lib/types';
 import { ActionDock } from './ActionDock';
 import { CardImage } from './CardImage';
 import { HeartBurst } from './HeartBurst';
+import { ShareButton } from './ShareButton';
 import { TopicChips } from './TopicChips';
 
 const COMMIT_FRACTION = 0.25; // of card width (OQ-9)
@@ -92,6 +93,7 @@ export function SwipeCard({ item, saved, onToggleSave, locked, exitDir, onDecide
             {fmt && <span data-testid="format-pill" className="border border-signal/70 px-1.5 py-[3px] font-bold uppercase tracking-[0.12em] text-signal">{fmt}</span>}
           </p>
         </div>
+        <ShareButton title={item.title} url={item.url} className="-mr-2 rounded-full border border-paper/20" />
       </header>
 
       <div className="relative mx-4 min-h-0 flex-[1.05]">

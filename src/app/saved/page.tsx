@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ReadSheet } from '@/components/swipe/ReadSheet';
+import { ShareButton } from '@/components/swipe/ShareButton';
 import { useSession } from '@/hooks/useSession';
 import { DEMO_DECK } from '@/lib/demo';
 import { excerpt, relativeAge } from '@/lib/format';
@@ -69,6 +70,7 @@ export default function Saved() {
             </button>
             <div className="mt-2 flex items-center gap-5">
               <button type="button" onClick={() => setOpen(it)} className="min-h-tap font-sans text-[12px] font-bold uppercase tracking-[0.14em] text-paper">Read ↗</button>
+              <ShareButton title={it.title} url={it.url} label="Share" testId="saved-share" className="!text-[12px] text-paper" />
               <button type="button" data-testid="saved-remove" onClick={() => void remove(it.article_id)} className="min-h-tap font-sans text-[12px] font-bold uppercase tracking-[0.14em] text-paper-dim">Remove</button>
             </div>
           </li>
